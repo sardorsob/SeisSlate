@@ -1,62 +1,87 @@
 # SeisSlate
 
-SeisSlate is a local desktop workbench for reviewing first arrivals from hammer strikes recorded by two seismic nodes, or event and background windows on one channel. Move a pick, exclude or restore a waveform interval, or revise which blows contribute to the fit. Save the review so a colleague can reopen the decisions and recompute the result from the original MiniSEED recordings.
+SeisSlate is a desktop app for reviewing seismic recordings in MiniSEED 2. It puts waveforms, picks, and calculated results side by side. Move an arrival pick, mask a noisy interval, or change which observations contribute to a fit. SeisSlate preserves the original recordings and saves your applied decisions so a colleague can reopen the review.
 
-## Current status
-
-The pilot uses Pyrocko Snuffler for waveform navigation and selection. The checked-in example uses synthetic recordings. Windows workstation testing and field validation are pending. [Pilot validation procedure](docs/pilot-validation.md)
-
-Import a hammer-group CSV to navigate approximate strike windows and check receiver coverage and metadata before making picks. [Group review and CSV format](docs/pilot-validation.md#hammer-group-review)
-
-For one channel, compare two complete windows of equal length using demeaned RMS contrast. Preview the exact sample ranges and review the result before applying an edit. [Single-channel review](docs/pilot-validation.md#single-channel-rms-review)
-
-Review a pick against its raw samples, record onset bounds and a reason, then save the applied decision and its evidence in a version 3 session. Export the evidence separately from the fit. [Raw pick review and replay](docs/pilot-validation.md#raw-pick-evidence)
-
-The example includes closely spaced strikes, a deliberately mistimed pick, and an arrival missing because of a recording gap. The fit relates signed distance difference in metres to signed arrival delay in seconds, both calculated as original minus calibration. The two imported reference fits use all available pairs and the strict interval `−0.06 < delay < 0.08` seconds. Subsequent review edits leave that baseline fixed. The displayed slope describes the numerical fit. Interpreting field velocity requires evidence about blow pairing, clocks and geometry. [Baseline table](fixtures/synthetic/baseline.csv) · [Fixture manifest](fixtures/synthetic/expected.json)
-
-A separate Ellsworth Glacier exercise compares station-and-band signal boundary review with stock Snuffler and ObsPy. The exercise uses public recordings and a held-back USGS reference. [Landslide pilot](docs/pilot-validation.md#review-signal-boundaries-at-ellsworth-glacier)
+[Install and launch](#install-the-desktop-pilot) · [Try the example](#try-the-synthetic-example) · [Choose a workflow](#choose-a-review-workflow) · [Save and share](#save-and-share-a-review)
 
 ## Install the desktop pilot
 
-From the checkout on Windows x64 with Python 3.13:
+Install Git and Python 3.13, then open PowerShell on Windows or Terminal on macOS. Get the project with the commands below. If you already have a copy, open its folder and skip the clone.
+
+```sh
+git clone https://github.com/sardorsob/SeisSlate.git
+cd SeisSlate
+```
+
+### Windows
+
+Use the x64 build of Python 3.13. Run these commands from the SeisSlate folder. The install command adds the app and its desktop dependencies to a local virtual environment.
 
 ```powershell
 py -3.13 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -e ".[desktop]"
+& .\.venv\Scripts\seisslate.exe
 ```
 
-After setup, open `.venv\Scripts\seisslate.exe` from File Explorer. Select **Synthetic example** for the checked-in hammer exercise, **Open pair…** for two recordings, **Open single channel…** for RMS review, or **Open review…** to resume a session. The paired viewer requires distinct trace IDs and nonoverlapping segments within each receiver track. The app reads MiniSEED 2 waveform records and preserves gaps. See the [pilot validation procedure](docs/pilot-validation.md) for the edit sequences and Windows checks.
+After setup, you can also open `.venv\Scripts\seisslate.exe` from File Explorer. If installation reports that a dependency has no matching wheel, check that `py -3.13` selects x64 Python. [Pyrocko release files](https://pypi.org/project/pyrocko/2026.11.5/#files)
 
-On macOS, install the same desktop extra in a virtual environment and launch the example from the checkout.
+### macOS
+
+Run these commands from the SeisSlate folder.
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e '.[desktop]'
-python -m seisslate.ui --example
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -e '.[desktop]'
+.venv/bin/seisslate
 ```
+
+Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native Windows workstation and field validation are pending. [Pilot validation](docs/pilot-validation.md)
+
+## Try the synthetic example
+
+1. Open SeisSlate and click **Synthetic example** in the toolbar. The example loads two receiver recordings and their starting picks and fits.
+2. Select blow **B01** and its **Original** receiver. Click **+1 sample** to preview the shift, then **Apply**. The signed lag changes from −40 ms to −39 ms and the reviewed fit updates. The imported reference fits remain available for comparison.
+3. Use **Undo** and **Redo** to move between applied revisions. Click **Save review…** to write a session, then **Open review…** to load it again.
+
+The example also includes a missing arrival at a recording gap. Use the full walkthrough to try masking, restoring, and excluding a blow from the fit. [Synthetic walkthrough](docs/pilot-validation.md#synthetic-review)
+
+## Choose a review workflow
+
+| To do this | Where to start |
+| --- | --- |
+| **Review arrivals across two receivers** | Choose **Open pair…** and select two MiniSEED recordings with distinct trace IDs and no overlapping segments within either selected track. Use **Add blow…** to start a new observation, then pick the arrival on each receiver for the same strike. Move picks, mask samples, and change fit inclusion as separate edits. The app recomputes signed arrival differences and can fit distance differences against them when the required geometry is available. Interpreting the slope as a field velocity requires evidence for strike pairing, receiver timing, and geometry. [Paired review walkthrough](docs/pilot-validation.md#synthetic-review) |
+| **Work through a hammer log** | In **Hammer groups**, choose **Import group CSV…** to load approximate UTC windows. Select a group to zoom to its interval and inspect receiver coverage and channel IDs. Use **Next unresolved** to work through outstanding groups. Create individual blow observations after inspecting a window. [Example CSV](fixtures/hammer-groups.csv) · [Group review guide](docs/pilot-validation.md#hammer-group-review) |
+| **Document the evidence for a pick** | Select a blow and receiver, then choose **Review now**. Inspect the original samples, record the earliest and latest plausible onset, and save an accepted or unresolved decision with a reason. [Raw pick evidence guide](docs/pilot-validation.md#raw-pick-evidence) |
+| **Compare an event to its background** | Choose **Open single channel…** and select two complete, equal-length windows on one channel. SeisSlate subtracts the mean within each window and computes the root mean square (RMS) of the demeaned samples. It reports event RMS divided by background RMS. A gap, a mask inside either window, or zero background RMS can make the ratio unavailable. [Single-channel review guide](docs/pilot-validation.md#single-channel-rms-review) |
+
+### Landslide duration pilot
+
+The separate Ellsworth Glacier worksheet lets you mark the visible start and end of a signal by channel and frequency band. It keeps partial and ambiguous picks visible and reports elapsed time when both ordered boundaries share one uninterrupted stretch of processed data. The pilot guide explains how to retrieve the public data, launch the worksheet, and repeat the review with Snuffler and ObsPy. [Ellsworth Glacier pilot](docs/pilot-validation.md#review-signal-boundaries-at-ellsworth-glacier)
+
+## Save and share a review
+
+- Use **Save review…** to write the applied edits and history to a JSON session. Keep the referenced MiniSEED files with it. If a file moves, **Open review…** can relink it to a copy whose bytes match the original.
+- Use **Export CSV…** for the paired review and fit. The **File** menu also has **Export evidence CSV…** for pick evidence and **Export RMS review CSV…** for single-channel results.
+- For a collaborator who needs to verify the session and its source files, create a handoff manifest. [Portable review guide](docs/pilot-validation.md#relocate-a-review)
 
 ## Run the fixture checks
 
-Use an activated Python environment. The fixture checks use ObsPy 1.5.2 and NumPy 2.5.0.
+Run the pilot checker from the checkout after installing the desktop dependencies. It checks the synthetic fixtures, the app and its Qt interactions, and a Snuffler marker edit.
 
-```sh
-python -m pip install "obspy==1.5.2" "numpy==2.5.0"
-python -B -m unittest discover -s fixtures -p "test_*.py"
+On Windows, use PowerShell.
+
+```powershell
+& .\.venv\Scripts\python.exe -B tools\check_pilot.py
 ```
 
-The tests regenerate the fixture in a temporary directory, compare it with the checked-in examples, and check the signed delays and regression outputs. To generate your own copy, give the script a new output directory.
+On macOS, use Terminal.
 
 ```sh
-python -B fixtures/generate_synthetic.py outputs/synthetic-example
+.venv/bin/python -B tools/check_pilot.py
 ```
 
-Run the core and desktop tests from the checkout after installing the desktop extra.
-
-```sh
-python -B -m unittest discover -s tests
-```
+See the validation guide for native workstation checks and numerical reference cases. [Pilot validation guide](docs/pilot-validation.md)
 
 ## Related work
 
-The interface design draws on waveform navigation and picking in Pyrocko Snuffler, PyRefra, and Refrapy. [Snuffler](https://pyrocko.org/docs/current/apps/snuffler/manual.html) · [PyRefra](https://github.com/HZeyen/PyRefra) · [Refrapy](https://github.com/viictorjs/Refrapy)
+The workbench uses Pyrocko Snuffler for waveform navigation and draws on picking workflows in PyRefra and Refrapy. [Snuffler](https://pyrocko.org/docs/current/apps/snuffler/manual.html) · [PyRefra](https://github.com/HZeyen/PyRefra) · [Refrapy](https://github.com/viictorjs/Refrapy)
