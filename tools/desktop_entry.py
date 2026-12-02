@@ -1,12 +1,15 @@
 """Invoke the GUI or its synthetic acceptance smoke from a desktop bundle."""
 
+from contextlib import ExitStack
+import faulthandler
 import json
+import os
 from pathlib import Path
 import sys
 import traceback
 
 
-def main():
+def _run_desktop():
     if sys.argv[1:2] == ["--smoke-analyze"]:
         if len(sys.argv) != 3:
             raise SystemExit("Usage: SeisSlate --smoke-analyze RESULT_JSON")
@@ -27,6 +30,32 @@ def main():
 
     gui_main()
     return 0
+
+
+def main():
+    with ExitStack() as cleanup:
+        log = None
+        if log_path := os.environ.get("SEISSLATE_STARTUP_LOG"):
+            log = cleanup.enter_context(open(log_path, "w", encoding="utf-8", buffering=1))
+            faulthandler.enable(file=log)
+            cleanup.callback(faulthandler.disable)
+            print("SeisSlate desktop entry started.", file=log)
+
+        # PyInstaller's Windows GUI bootloader leaves these streams unset.
+        # Pyrocko checks stdout.isatty() while importing its progress module.
+        missing_streams = [name for name in ("stdout", "stderr") if getattr(sys, name) is None]
+        if missing_streams:
+            stream = log or cleanup.enter_context(open(os.devnull, "w", encoding="utf-8"))
+            for name in missing_streams:
+                setattr(sys, name, stream)
+                cleanup.callback(setattr, sys, name, None)
+
+        try:
+            return _run_desktop()
+        except BaseException:
+            if log is not None:
+                traceback.print_exc(file=log)
+            raise
 
 
 if __name__ == "__main__":

@@ -30,45 +30,93 @@ jobs:
           python -m pip install --no-deps --no-build-isolation .
       - name: Build the windowed executable
         run: python -m PyInstaller --noconfirm --workpath build/windows/work --distpath dist tools/windows_app.spec
-      - name: Launch and test the relocated Windows build
+      - name: Relocate the Windows build
+        id: relocate
         run: |
           $testRoot = Join-Path $env:RUNNER_TEMP 'SeisSlate écran'
           New-Item -ItemType Directory -Path $testRoot | Out-Null
           Copy-Item -Recurse dist/SeisSlate $testRoot
+          "SEISSLATE_TEST_ROOT=$testRoot" >> $env:GITHUB_ENV
+      - name: Check normal Windows launch and close
+        run: |
+          $testRoot = $env:SEISSLATE_TEST_ROOT
           $exe = Join-Path $testRoot 'SeisSlate/SeisSlate.exe'
           $env:PYROCKO_DIR = Join-Path $testRoot 'pyrocko'
           $env:MPLCONFIGDIR = Join-Path $testRoot 'matplotlib'
+          $env:SEISSLATE_STARTUP_LOG = Join-Path $testRoot 'normal-startup.log'
           New-Item -ItemType Directory -Path $env:PYROCKO_DIR, $env:MPLCONFIGDIR | Out-Null
           Remove-Item Env:PYTHONPATH, Env:PYTHONHOME, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 
           $app = Start-Process -FilePath $exe -WorkingDirectory $testRoot -PassThru
           try {
+            Write-Host "Normal launch PID $($app.Id). Runner desktop interactive: $([Environment]::UserInteractive)."
             $deadline = [DateTime]::UtcNow.AddSeconds(45)
-            do {
-              Start-Sleep -Milliseconds 250
+            $lastWindow = $null
+            $ready = $false
+            while ([DateTime]::UtcNow -lt $deadline) {
               $app.Refresh()
-              $visible = -not $app.HasExited -and $app.MainWindowHandle -ne 0 -and
-                $app.MainWindowTitle -eq 'SeisSlate'
-            } until ($app.HasExited -or $visible -or [DateTime]::UtcNow -ge $deadline)
-            if (-not $visible) {
-              throw 'The normal launch did not show a SeisSlate window.'
+              if ($app.HasExited) {
+                throw "Normal launch exited before opening its window (exit $($app.ExitCode))."
+              }
+              $handle = $app.MainWindowHandle
+              $title = $app.MainWindowTitle
+              $window = "handle=$handle title=[$title]"
+              if ($window -cne $lastWindow) {
+                Write-Host "Normal launch window $window"
+                $lastWindow = $window
+              }
+              # Windows Qt can append the application display name set by Snuffler.
+              if ($handle -ne 0 -and $title -cin @('SeisSlate', 'SeisSlate - Snuffler')) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 250
             }
-            Write-Host "Normal launch opened $($app.MainWindowTitle)."
-            if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
-              throw 'The normal launch did not close cleanly.'
+            if (-not $ready) {
+              throw "Normal launch remained open for 45 seconds without a SeisSlate window ($lastWindow)."
+            }
+            if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(10000)) {
+              throw "Normal launch did not close its window within 10 seconds ($lastWindow)."
+            }
+            Write-Host "Normal launch closed $window with exit $($app.ExitCode)."
+            if ($app.ExitCode -ne 0) {
+              throw "Normal launch returned exit $($app.ExitCode) on close."
             }
           } finally {
-            if (-not $app.HasExited) { $app.Kill() }
+            if (-not $app.HasExited) { $app.Kill($true) }
+            if (Test-Path -LiteralPath $env:SEISSLATE_STARTUP_LOG -PathType Leaf) {
+              Get-Content -LiteralPath $env:SEISSLATE_STARTUP_LOG
+            } else {
+              Write-Host 'No desktop entry log was created.'
+            }
           }
-
+      - name: Check packaged Analyze on Windows Qt
+        if: ${{ !cancelled() && steps.relocate.outcome == 'success' }}
+        run: |
+          $testRoot = $env:SEISSLATE_TEST_ROOT
+          $exe = Join-Path $testRoot 'SeisSlate/SeisSlate.exe'
+          $env:SEISSLATE_STARTUP_LOG = Join-Path $testRoot 'analyze-startup.log'
+          Remove-Item Env:PYTHONPATH, Env:PYTHONHOME, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $report = Join-Path $testRoot 'analyze-smoke.json'
           $smoke = Start-Process -FilePath $exe -WorkingDirectory $testRoot -PassThru `
             -ArgumentList "--smoke-analyze `"$report`""
-          if (-not $smoke.WaitForExit(90000)) {
-            $smoke.Kill()
-            throw 'The packaged Analyze smoke timed out.'
+          Write-Host "Packaged Analyze PID $($smoke.Id)."
+          try {
+            if (-not $smoke.WaitForExit(90000)) {
+              $smoke.Refresh()
+              throw "Packaged Analyze timed out (handle=$($smoke.MainWindowHandle) title=[$($smoke.MainWindowTitle)])."
+            }
+          } finally {
+            if (-not $smoke.HasExited) { $smoke.Kill($true) }
+            if (Test-Path -LiteralPath $env:SEISSLATE_STARTUP_LOG -PathType Leaf) {
+              Get-Content -LiteralPath $env:SEISSLATE_STARTUP_LOG
+            } else {
+              Write-Host 'No desktop entry log was created.'
+            }
           }
+          Write-Host "Packaged Analyze exited with status $($smoke.ExitCode)."
           if (-not (Test-Path -LiteralPath $report -PathType Leaf)) {
             throw "The packaged Analyze smoke produced no report (exit $($smoke.ExitCode))."
           }
