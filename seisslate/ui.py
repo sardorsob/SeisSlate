@@ -133,6 +133,9 @@ class Workbench(qc.QObject):
         self.viewer.installEventFilter(self)
         self.viewer.marker_selection_changed.connect(self.link_marker_selection)
         toolbar = window.addToolBar("Review files")
+        self.analyze_action = toolbar.addAction("Analyze…")
+        self.analyze_action.triggered.connect(self.wrap(self.show_analysis))
+        toolbar.addSeparator()
         for name, label, method in (
             ("open_pair_action", "Open pair…", self.open_pair),
             ("open_single_action", "Open single channel…", self.open_single),
@@ -147,6 +150,7 @@ class Workbench(qc.QObject):
             action.triggered.connect(self.wrap(method))
             setattr(self, name, action)
         file_menu.addSeparator()
+        file_menu.addAction(self.analyze_action)
         self.export_evidence_action = file_menu.addAction("Export evidence CSV…")
         self.export_evidence_action.triggered.connect(self.wrap(self.export_evidence_review))
         self.export_rms_action = file_menu.addAction("Export RMS review CSV…")
@@ -818,6 +822,109 @@ class Workbench(qc.QObject):
                 return
         self.set_session(*load_example(fixture))
 
+    def show_analysis(self):
+        dialog = qw.QMessageBox(self.window)
+        dialog.setWindowTitle("Analyze")
+        dialog.setTextFormat(qc.Qt.PlainText)
+        dialog.setStandardButtons(qw.QMessageBox.Close)
+        dialog.setDefaultButton(qw.QMessageBox.Close)
+        dialog.setEscapeButton(qw.QMessageBox.Close)
+        if self._active is None:
+            dialog.setText("Open recordings for analysis")
+            dialog.setInformativeText(
+                "Paired review starts with two distinct MiniSEED 2 files and distinct channel IDs.\n"
+                "Open one recorded channel for Event / Background RMS review."
+            )
+            choices = [
+                (self.open_pair_action.text(), self.open_pair_action.trigger),
+                (self.open_single_action.text(), self.open_single_action.trigger),
+                (self.open_session_action.text(), self.open_session_action.trigger),
+                ("Try synthetic example", self.example_action.trigger),
+            ]
+        elif self.single_mode():
+            dialog.setText("Event / Background")
+            panel = self.rms_panel
+            if self.buttons["apply"].isEnabled():
+                next_step = "A preview is ready. Apply or Cancel preview before starting another edit."
+                focus = self.buttons["apply"]
+            elif self.rms_form_dirty():
+                next_step = "Window edits pending. Choose Preview windows or Cancel preview."
+                focus = panel.preview_button
+            else:
+                next_step = "Select two complete, equal-length windows. Choose Preview windows, then Apply."
+                focus = panel.event.use_marker
+            dialog.setInformativeText(f"{panel.applied.text()}\n\n{next_step}")
+            choices = [("Show Event / Background", lambda: self._focus_review(self.rms_tab, focus))]
+        else:
+            dialog.setText("Paired review")
+            details, choices = self.paired_analysis_actions()
+            dialog.setInformativeText("\n\n".join(details))
+        buttons = {dialog.addButton(label, qw.QMessageBox.ActionRole): show for label, show in choices}
+        dialog.exec_()
+        chosen = buttons.get(dialog.clickedButton())
+        dialog.deleteLater()
+        if chosen is not None:
+            chosen()
+
+    def paired_analysis_actions(self):
+        fit = self.result.reviewed
+        incomplete = sum(row.status not in ("valid", "excluded") for row in fit.observations)
+        excluded = sum(row.status == "excluded" for row in fit.observations)
+        details = [
+            f"Applied revision {self.history.current.revision_id} · {len(fit.blow_ids)} usable in fit · "
+            f"{incomplete} incomplete · {excluded} excluded.",
+        ]
+        if fit.slope_m_per_s is None:
+            details.append(f"Numerical fit unavailable. {fit.diagnostic}")
+        else:
+            details.append(f"Numerical fit. {self.fit_label.text()}\n{fit.diagnostic}")
+        details.append(self.result.field_interpretation)
+        if not self.result.baseline_all.observations:
+            details.append("Imported reference curves unavailable for this review.")
+        if self._raw_draft is not None or (
+            self.history.draft is None and self._evidence_target is not None and self.evidence_dock.isVisible()
+        ):
+            details.append("Show raw span to check the evidence. Choose Confirm review, then Apply or Cancel preview.")
+            return details, [("Return to raw evidence", self._show_raw_analysis)]
+        if self.history.draft is not None:
+            details.append("A separate preview is active. Apply or Cancel preview before starting another edit.")
+            return details, [("Return to preview", lambda: self._focus_review(0, self.buttons["apply"]))]
+        choices = [("Show paired review", self._show_paired_analysis)]
+        if not fit.observations:
+            details.append("No observations have been entered. Choose Add blow… and then Apply.")
+            choices.append(("Add blow…", self._add_analysis_blow))
+        if fit.slope_m_per_s is None:
+            details.append(
+                "Mark a point on each receiver track and choose Use point, then Apply. Set Pair status… and "
+                "Distances…, then Toggle fit inclusion as needed. Apply after each change. Inspect the blow table "
+                "for pick, pairing, distance and inclusion details."
+            )
+        return details, choices
+
+    def _focus_review(self, index, control):
+        self.review_dock.show()
+        self.review_dock.raise_()
+        self.review_tabs.setCurrentIndex(index)
+        if index == self.rms_tab and self.rms_panel.isAncestorOf(control):
+            self.rms_panel.ensureWidgetVisible(control)
+        control.setFocus()
+
+    def _show_paired_analysis(self):
+        if self.result.reviewed.slope_m_per_s is not None:
+            self.fit_toggle.setChecked(True)
+        self._focus_review(0, self.table)
+
+    def _show_raw_analysis(self):
+        self.review_dock.show()
+        self.evidence_dock.show()
+        self.evidence_dock.raise_()
+        self.buttons["show_raw_span" if self._raw_dirty else "confirm_raw_review"].setFocus()
+
+    def _add_analysis_blow(self):
+        add = self.buttons["add"]
+        self._focus_review(0, add)
+        add.click()
+
     def open_pair(self):
         if not self.confirm_switch():
             return
@@ -835,15 +942,18 @@ class Workbench(qc.QObject):
                 )
                 if not accepted:
                     return
+            if receivers and channel == receivers[0].channel:
+                raise ValueError("Choose distinct channel IDs for the two receiver tracks.")
             sources.append(source)
             receivers.append(Receiver(role, channel, source.sha256))
+        catalog = SourceCatalog(tuple(sources))
         evidence, accepted = qw.QInputDialog.getMultiLineText(
             self.window, "Receiver timing", "Clock alignment evidence (optional)",
         )
         if not accepted:
             return
         state = ReviewState(blows=(), receivers=tuple(receivers), timing_evidence=evidence.strip())
-        self.set_session(SourceCatalog(tuple(sources)), ReviewHistory(state))
+        self.set_session(catalog, ReviewHistory(state))
 
     def open_single(self):
         if not self.confirm_switch():
