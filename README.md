@@ -37,6 +37,8 @@ python3.13 -m venv .venv
 .venv/bin/seisslate
 ```
 
+For Finder launch, build the local macOS app from the checkout. [Build SeisSlate.app](docs/pilot-validation.md#build-a-local-macos-app)
+
 Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native Windows workstation and field validation are pending. [Pilot validation](docs/pilot-validation.md)
 
 ## Try the synthetic example
@@ -48,6 +50,8 @@ Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native
 The example also includes a missing arrival at a recording gap. Use the full walkthrough to try masking, restoring, and excluding a blow from the fit. [Synthetic walkthrough](docs/pilot-validation.md#synthetic-review)
 
 ## Choose a review workflow
+
+After opening your own recording, choose **Analyze…** to check what is ready and find the next action. For a fresh paired review, you can enter observations in the workbench or prepare them in the CSV template. [Analyze and import paired picks](docs/pilot-validation.md#analyze-your-own-miniseed)
 
 | To do this | Where to start |
 | --- | --- |
