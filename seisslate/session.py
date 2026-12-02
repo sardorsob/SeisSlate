@@ -24,7 +24,8 @@ from .evidence import (
 )
 from .groups import GroupWindow
 from .review import (
-    Blow, PairStatus, Pick, Receiver, ReviewHistory, ReviewMode, ReviewState, Revision, Role,
+    Blow, BlowRowRef, PairedImport, PairStatus, Pick, Receiver, ReviewHistory, ReviewMode, ReviewState, Revision, Role,
+    import_pick,
     validate_pick_decision, validate_single_channel, validate_single_channel_span,
 )
 from .rms import (
@@ -35,13 +36,22 @@ from .sources import SampleRef, SampleSpan, SourceCatalog, SourceIdentityError, 
 
 
 SCHEMA_VERSION = 3
+_PAIRED_IMPORT_SESSION_VERSION = 4
 _LEGACY_SESSION_KEYS = {"schema_version", "method_version", "sources", "revisions", "cursor", "next_revision_id"}
-_SESSION_KEYS = {1: _LEGACY_SESSION_KEYS, 2: _LEGACY_SESSION_KEYS, 3: _LEGACY_SESSION_KEYS | {"mode"}}
+_MODE_SESSION_KEYS = _LEGACY_SESSION_KEYS | {"mode"}
+_SESSION_KEYS = {
+    1: _LEGACY_SESSION_KEYS, 2: _LEGACY_SESSION_KEYS, 3: _MODE_SESSION_KEYS,
+    _PAIRED_IMPORT_SESSION_VERSION: _MODE_SESSION_KEYS,
+}
 _V1_STATE_KEYS = {"blows", "masks", "receivers", "timing_evidence"}
 _V2_STATE_KEYS = _V1_STATE_KEYS | {"groups"}
-_STATE_KEYS = {1: _V1_STATE_KEYS, 2: _V2_STATE_KEYS, 3: _V2_STATE_KEYS | {
+_V3_STATE_KEYS = _V2_STATE_KEYS | {
     "pick_decisions", "interval_actions", "raw_evidence", "rms",
-}}
+}
+_STATE_KEYS = {
+    1: _V1_STATE_KEYS, 2: _V2_STATE_KEYS, 3: _V3_STATE_KEYS,
+    _PAIRED_IMPORT_SESSION_VERSION: _V3_STATE_KEYS | {"paired_import"},
+}
 _V1_BLOW_KEYS = {
     "blow_id", "original", "calibration", "distance_original_m", "distance_calibration_m",
     "included", "reason", "pair_status", "pair_reason",
@@ -386,6 +396,23 @@ def _rms_review(raw: object) -> RmsReview:
     )
 
 
+def _paired_import(raw: object) -> PairedImport | None:
+    if raw is None:
+        return None
+    value = _object(raw, "PairedImport", {"basename", "sha256", "schema_version", "timing_note", "rows"})
+    rows = tuple(
+        BlowRowRef(**_object(row, "BlowRowRef", {"blow_id", "line"}))
+        for row in _require(value["rows"], list, "paired CSV rows")
+    )
+    return PairedImport(
+        _require(value["basename"], str, "paired CSV basename"),
+        _require(value["sha256"], str, "paired CSV fingerprint"),
+        _require(value["schema_version"], int, "paired CSV schema version"),
+        _require(value["timing_note"], str, "paired CSV timing note"),
+        rows,
+    )
+
+
 def _revision(raw: object, schema_version: int, mode: ReviewMode) -> Revision:
     value = _object(raw, "Revision", {"revision_id", "state", "reason"})
     state = _object(value["state"], "ReviewState", _STATE_KEYS[schema_version])
@@ -409,6 +436,7 @@ def _revision(raw: object, schema_version: int, mode: ReviewMode) -> Revision:
                 _interval_action(raw) for raw in _require(state.get("interval_actions", []), list, "interval actions")
             ),
             raw_evidence=tuple(_raw_evidence(raw) for raw in _require(state.get("raw_evidence", []), list, "raw evidence")),
+            paired_import=_paired_import(state.get("paired_import")),
         ),
         _require(value["reason"], str, "revision reason"),
     )
@@ -454,6 +482,7 @@ def _validate_references(catalog: SourceCatalog, history: ReviewHistory) -> None
     checked_actions = 0
     for revision in history.revisions:
         state = revision.state
+        imported_receivers = state.pinned_pair if state.paired_import is not None and revision.revision_id == 1 else None
         assigned: dict[str, tuple[str, str]] = {}
         for receiver in state.receivers:
             matching = {
@@ -466,6 +495,11 @@ def _validate_references(catalog: SourceCatalog, history: ReviewHistory) -> None
         for blow in state.blows:
             _distance(blow.distance_original_m)
             _distance(blow.distance_calibration_m)
+            if imported_receivers is not None:
+                for receiver in imported_receivers:
+                    pick = getattr(blow, receiver.role)
+                    if pick != import_pick(catalog, receiver.channel, pick.imported_ns, source_hash=receiver.source_hash):
+                        raise ValueError(f"{blow.blow_id} must reproduce its exact paired CSV pick mapping")
             for role, pick in (("original", blow.original), ("calibration", blow.calibration)):
                 for ref in (pick.original_ref, pick.reviewed_ref):
                     if ref is None:
@@ -568,7 +602,7 @@ def _decode_session(
     if fields is None:
         raise ValueError("Unsupported session schema version")
     document = _object(raw, "session", fields)
-    mode = _require(document["mode"], str, "session mode") if schema_version == 3 else "paired"
+    mode = _require(document["mode"], str, "session mode") if schema_version >= 3 else "paired"
     if mode not in ("paired", "single-channel"):
         raise ValueError("Unsupported session mode")
     if _require(document["method_version"], str, "method version") != METHOD_VERSION:
@@ -579,6 +613,10 @@ def _decode_session(
     )
     if not revisions:
         raise ValueError("Session must contain an initial revision")
+    if schema_version == _PAIRED_IMPORT_SESSION_VERSION and not any(
+        revision.state.paired_import is not None for revision in revisions
+    ):
+        raise ValueError("Session schema version 4 requires a committed paired CSV import")
     history = ReviewHistory(
         revisions[0].state,
         revisions=revisions,
@@ -604,9 +642,14 @@ def _file_sha256(path: Path) -> str:
 
 def _retained_fingerprints(history: ReviewHistory) -> set[str]:
     fingerprints: set[str] = set()
-    for revision in history.revisions:
+    revisions = history.revisions
+    if history.draft is not None:
+        revisions += (history.draft,)
+    for revision in revisions:
         state = revision.state
         fingerprints.update(group.source_sha256 for group in state.groups)
+        if state.paired_import is not None:
+            fingerprints.add(state.paired_import.sha256)
         if state.rms is not None:
             windows = state.rms.windows
             if windows.counts_evidence is not None:
@@ -617,7 +660,7 @@ def _retained_fingerprints(history: ReviewHistory) -> set[str]:
 
 
 def _protect_sources(
-    path: Path, catalog: SourceCatalog, log_fingerprints: set[str], session_path: Path | None,
+    path: Path, catalog: SourceCatalog, evidence_fingerprints: set[str], session_path: Path | None,
 ) -> None:
     resolved = path.resolve()
     if session_path is not None and (resolved == session_path.resolve() or _same_file(path, session_path)):
@@ -627,22 +670,22 @@ def _protect_sources(
             raise ValueError("Choose a destination outside the recordings")
         if _same_file(path, source.path):
             raise ValueError("Destination aliases a source recording")
-    if log_fingerprints and path.is_file():
+    if evidence_fingerprints and path.is_file():
         try:
             fingerprint = _file_sha256(path)
         except FileNotFoundError:
             return
-        if fingerprint in log_fingerprints:
-            raise ValueError("Destination matches an imported group log or RMS evidence. Choose another file.")
+        if fingerprint in evidence_fingerprints:
+            raise ValueError("Destination matches an imported group log, RMS evidence, or paired CSV. Choose another file.")
 
 
 def _atomic_write(
     path: Path, catalog: SourceCatalog, history: ReviewHistory, write: Callable[[IO[str]], None],
     *, session_path: Path | str | None = None,
 ) -> None:
-    log_fingerprints = _retained_fingerprints(history)
+    evidence_fingerprints = _retained_fingerprints(history)
     active_session = None if session_path is None else Path(session_path)
-    _protect_sources(path, catalog, log_fingerprints, active_session)
+    _protect_sources(path, catalog, evidence_fingerprints, active_session)
     temporary = None
     try:
         with NamedTemporaryFile(
@@ -652,7 +695,7 @@ def _atomic_write(
             write(file.file)
             file.flush()
             os.fsync(file.fileno())
-        _protect_sources(path, catalog, log_fingerprints, active_session)
+        _protect_sources(path, catalog, evidence_fingerprints, active_session)
         os.replace(temporary, path)
     finally:
         if temporary is not None:
@@ -681,23 +724,22 @@ def _rms_record(review: RmsReview) -> dict[str, Any]:
     return record
 
 
-def _revision_record(revision: Revision) -> dict[str, Any]:
+def _revision_record(revision: Revision, schema_version: int) -> dict[str, Any]:
     state = revision.state
-    return {
-        "revision_id": revision.revision_id,
-        "state": {
-            "blows": [asdict(item) for item in state.blows],
-            "masks": [asdict(item) for item in state.masks],
-            "receivers": [asdict(item) for item in state.receivers],
-            "timing_evidence": state.timing_evidence,
-            "groups": [asdict(item) for item in state.groups],
-            "pick_decisions": [asdict(item) for item in state.pick_decisions],
-            "interval_actions": [asdict(item) for item in state.interval_actions],
-            "raw_evidence": [asdict(item) for item in state.raw_evidence],
-            "rms": None if state.rms is None else _rms_record(state.rms),
-        },
-        "reason": revision.reason,
+    record = {
+        "blows": [asdict(item) for item in state.blows],
+        "masks": [asdict(item) for item in state.masks],
+        "receivers": [asdict(item) for item in state.receivers],
+        "timing_evidence": state.timing_evidence,
+        "groups": [asdict(item) for item in state.groups],
+        "pick_decisions": [asdict(item) for item in state.pick_decisions],
+        "interval_actions": [asdict(item) for item in state.interval_actions],
+        "raw_evidence": [asdict(item) for item in state.raw_evidence],
+        "rms": None if state.rms is None else _rms_record(state.rms),
     }
+    if schema_version == _PAIRED_IMPORT_SESSION_VERSION:
+        record["paired_import"] = asdict(state.paired_import) if state.paired_import is not None else None
+    return {"revision_id": revision.revision_id, "state": record, "reason": revision.reason}
 
 
 def save_session(path: Path | str, catalog: SourceCatalog, history: ReviewHistory) -> None:
@@ -713,12 +755,14 @@ def save_session(path: Path | str, catalog: SourceCatalog, history: ReviewHistor
         }
         for source in catalog.sources
     ]
+    has_paired_import = any(revision.state.paired_import is not None for revision in history.revisions)
+    schema_version = _PAIRED_IMPORT_SESSION_VERSION if has_paired_import else SCHEMA_VERSION
     document = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": schema_version,
         "mode": history.current.state.mode,
         "method_version": METHOD_VERSION,
         "sources": sources,
-        "revisions": [_revision_record(revision) for revision in history.revisions],
+        "revisions": [_revision_record(revision, schema_version) for revision in history.revisions],
         "cursor": history.cursor,
         "next_revision_id": history.next_revision_id,
     }
