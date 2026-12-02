@@ -32,6 +32,7 @@ from .review import (
 )
 from .rms import RmsReview, RmsWindow, measure_review
 from .rms_view import RawBand, RmsPanel, boundary_ns
+from .source_loading import SourceLoader
 from .sources import NS_PER_SECOND, SampleRef, SampleSpan, Segment, SourceCatalog, load_source, utc_ns
 
 
@@ -86,11 +87,17 @@ class LabeledInterval(Marker):
         return self.label
 
 
+# Keep the common small-file path immediate; send larger reads off the GUI thread.
+BACKGROUND_SOURCE_BYTES = 8 * 1024 * 1024
+
+
 class Workbench(qc.QObject):
     def __init__(self, window, initial=None, *, fixture=None):
         super().__init__(window)
         self.window = window
         self.fixture = fixture
+        self._source_loader = SourceLoader(self)
+        self._load_dialog: qw.QProgressDialog | None = None
         self.viewer = window.get_view()
         self.viewer.setAcceptDrops(False)
         file_menu = next(action.menu() for action in window.menuBar().actions() if action.text() == "&File")
@@ -709,10 +716,12 @@ class Workbench(qc.QObject):
         if event_type == qc.QEvent.Resize and watched is self.window and hasattr(self, "_fit_plot_choice"):
             if not self._fit_plot_choice:
                 self.fit_toggle.setChecked(event.size().height() >= FIT_PLOT_WINDOW_HEIGHT)
-        if (event_type == qc.QEvent.Close and watched is getattr(self, "window", None)
-                and not self.confirm_switch()):
-            event.ignore()
-            return True
+        if event_type == qc.QEvent.Close and watched is getattr(self, "window", None):
+            if not self.confirm_switch():
+                event.ignore()
+                return True
+            self._cancel_recording_load()
+            self._source_loader.close()
         if event_type == qc.QEvent.KeyPress and watched is getattr(self, "viewer", None):
             protected = (qc.Qt.Key_Left, qc.Qt.Key_Right, qc.Qt.Key_Backspace, qc.Qt.Key_Delete)
             if event.key() in protected and any(
@@ -817,6 +826,7 @@ class Workbench(qc.QObject):
         self.overview()
 
     def open_example(self):
+        self._cancel_recording_load()
         if not self.confirm_switch():
             return
         fixture = self.fixture
@@ -886,6 +896,12 @@ class Workbench(qc.QObject):
         details.append(self.result.field_interpretation)
         if not self.result.baseline_all.observations:
             details.append("Imported reference curves unavailable for this review.")
+        if self._raw_draft is not None and not self._raw_dirty:
+            details.append(
+                "A raw review preview is active. Apply or Cancel preview. "
+                "Confirm the review again if you change its evidence fields."
+            )
+            return details, [("Review raw preview", self._show_raw_analysis)]
         if self._raw_draft is not None or (
             self.history.draft is None and self._evidence_target is not None and self.evidence_dock.isVisible()
         ):
@@ -960,22 +976,80 @@ class Workbench(qc.QObject):
         self.review_dock.show()
         self.evidence_dock.show()
         self.evidence_dock.raise_()
-        self.buttons["show_raw_span" if self._raw_dirty else "confirm_raw_review"].setFocus()
+        if self._raw_draft is not None and not self._raw_dirty:
+            self.buttons["apply"].setFocus()
+        else:
+            self.buttons["show_raw_span" if self._raw_dirty else "confirm_raw_review"].setFocus()
 
     def _add_analysis_blow(self):
         add = self.buttons["add"]
         self._focus_review(0, add)
         add.click()
 
+    def _recording_load_stamp(self):
+        if self._active is None:
+            return None
+        raw_fields = ()
+        if self._evidence_target is not None:
+            raw_fields = (
+                self._evidence_target, self._raw_dirty, self.evidence_status.currentData(),
+                self.evidence_start.text(), self.evidence_stop.text(), self.evidence_lower.text(),
+                self.evidence_upper.text(), self.evidence_intended.text(), self.evidence_reviewer.text(),
+            )
+        return (
+            id(self.history), self.history_stamp(), self.history.draft,
+            self.reason.text(), self.rms_form_stamp() if self.single_mode() else None, raw_fields,
+        )
+
+    def _cancel_recording_load(self, *, notify=False):
+        self._source_loader.cancel()
+        dialog, self._load_dialog = self._load_dialog, None
+        if dialog is not None:
+            dialog.hide()
+            dialog.deleteLater()
+            if notify:
+                self.status.setText("Recording load cancelled.")
+
+    def _read_recordings(self, paths, adopt):
+        if sum(path.stat().st_size for path in paths) <= BACKGROUND_SOURCE_BYTES:
+            adopt(tuple(load_source(path) for path in paths))
+            return
+        stamp = self._recording_load_stamp()
+        dialog = qw.QProgressDialog("Reading MiniSEED recordings…", "Cancel", 0, 0, self.window)
+        dialog.setWindowTitle("Open recordings")
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(lambda: self._cancel_recording_load(notify=True))
+        self._load_dialog = dialog
+        dialog.show()
+
+        def accept(sources):
+            self._cancel_recording_load()
+            if self._recording_load_stamp() != stamp:
+                self.status.setText("Review changed while recordings were loading. Open them again when ready.")
+                return
+            self.wrap(lambda: adopt(sources))()
+
+        def fail(error):
+            self._cancel_recording_load()
+            self.status.setText(f"Could not open the recordings. {error}")
+
+        self._source_loader.start(paths, accept, fail)
+
     def open_pair(self):
+        self._cancel_recording_load()
         if not self.confirm_switch():
             return
-        sources, receivers = [], []
+        paths = []
         for role in ROLES:
             name, _ = qw.QFileDialog.getOpenFileName(self.window, f"Open {role} MiniSEED", "", MINISEED_FILTER)
             if not name:
                 return
-            source = load_source(name)
+            paths.append(Path(name))
+        self._read_recordings(paths, self._open_loaded_pair)
+
+    def _open_loaded_pair(self, sources):
+        receivers = []
+        for role, source in zip(ROLES, sources, strict=True):
             ids = sorted({segment.channel for segment in source.segments})
             channel = ids[0]
             if len(ids) > 1:
@@ -986,9 +1060,8 @@ class Workbench(qc.QObject):
                     return
             if receivers and channel == receivers[0].channel:
                 raise ValueError("Choose distinct channel IDs for the two receiver tracks.")
-            sources.append(source)
             receivers.append(Receiver(role, channel, source.sha256))
-        catalog = SourceCatalog(tuple(sources))
+        catalog = SourceCatalog(sources)
         evidence, accepted = qw.QInputDialog.getMultiLineText(
             self.window, "Receiver timing", "Clock alignment evidence (optional)",
         )
@@ -998,12 +1071,15 @@ class Workbench(qc.QObject):
         self.set_session(catalog, ReviewHistory(state))
 
     def open_single(self):
+        self._cancel_recording_load()
         if not self.confirm_switch():
             return
         name, _ = qw.QFileDialog.getOpenFileName(self.window, "Open single-channel MiniSEED", "", MINISEED_FILTER)
-        if not name:
-            return
-        source = load_source(name)
+        if name:
+            self._read_recordings((Path(name),), self._open_loaded_single)
+
+    def _open_loaded_single(self, sources):
+        source, = sources
         channels = sorted({segment.channel for segment in source.segments})
         channel = channels[0]
         if len(channels) > 1:
@@ -1013,7 +1089,7 @@ class Workbench(qc.QObject):
             if not accepted:
                 return
         state = ReviewState.for_single_channel(source.sha256, channel)
-        self.set_session(SourceCatalog((source,)), ReviewHistory(state))
+        self.set_session(SourceCatalog(sources), ReviewHistory(state))
 
     def single_mode(self) -> bool:
         return self._active is not None and self.state().mode == "single-channel"
@@ -1215,6 +1291,7 @@ class Workbench(qc.QObject):
             self.status.setText(f"Applied revision {self.history.current.revision_id}{saved}")
 
     def open_review(self):
+        self._cancel_recording_load()
         from .session import SessionSourceError, load_session
 
         if not self.confirm_switch():

@@ -116,7 +116,7 @@ class WorkbenchTest(TestCase):
             raw_draft = wb.history.draft
             self.assertIsNotNone(raw_draft)
             wb.evidence_dock.hide()
-            self.inspect_analysis(wb, "Return to raw evidence", "500.00 m/s", "Confirm review", "Apply")
+            self.inspect_analysis(wb, "Review raw preview", "500.00 m/s", "Apply or Cancel")
             self.assertTrue(wb.evidence_dock.isVisible())
             self.assertIs(wb.history.draft, raw_draft)
             wb.buttons["cancel"].click()
