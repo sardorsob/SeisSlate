@@ -39,6 +39,7 @@ MINISEED_FILTER = "MiniSEED (*.mseed *.miniseed *.seed *.ms *.MSD);;All files (*
 SESSION_FILTER = "SeisSlate review (*.json)"
 NOT_AVAILABLE = "—"
 MIN_WAVEFORM_VIEW_S = 0.05
+FIT_PLOT_WINDOW_HEIGHT = 850
 
 
 def _utc(nanoseconds: int) -> str:
@@ -124,6 +125,9 @@ class Workbench(qc.QObject):
         self._rms_preview_form = None
 
         window.setWindowTitle("SeisSlate")
+        icon = Path(__file__).with_name("assets") / "seisslate.png"
+        if icon.is_file():
+            window.setWindowIcon(qg.QIcon(str(icon)))
         window.resize(1440, 920)
         window.installEventFilter(self)
         self.viewer.installEventFilter(self)
@@ -137,6 +141,8 @@ class Workbench(qc.QObject):
             ("save_action", "Save review…", self.save_review),
             ("export_action", "Export CSV…", self.export_review),
         ):
+            if name == "save_action":
+                toolbar.addSeparator()
             action = toolbar.addAction(label)
             action.triggered.connect(self.wrap(method))
             setattr(self, name, action)
@@ -152,6 +158,8 @@ class Workbench(qc.QObject):
 
         panel = qw.QWidget()
         panel_layout = qw.QVBoxLayout(panel)
+        panel_layout.setContentsMargins(8, 8, 8, 8)
+        panel_layout.setSpacing(6)
         self.source_label = qw.QLabel("Open a recording pair, a single channel, a saved review, or the synthetic example.")
         self.source_label.setTextFormat(qc.Qt.PlainText)
         self.source_label.setWordWrap(True)
@@ -177,9 +185,15 @@ class Workbench(qc.QObject):
 
         self.review_tabs = qw.QTabWidget()
         panel_layout.addWidget(self.review_tabs, 1)
+        paired_scroll = qw.QScrollArea()
+        paired_scroll.setFrameShape(qw.QFrame.NoFrame)
+        paired_scroll.setWidgetResizable(True)
         paired = qw.QWidget()
         layout = qw.QVBoxLayout(paired)
-        self.review_tabs.addTab(paired, "Paired review")
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(6)
+        paired_scroll.setWidget(paired)
+        self.review_tabs.addTab(paired_scroll, "Paired review")
         self.review_tabs.addTab(self.create_group_panel(), "Hammer groups")
         self.rms_tab = self.review_tabs.addTab(self.rms_panel, "Event / Background")
         self.review_tabs.setTabVisible(self.rms_tab, False)
@@ -198,19 +212,29 @@ class Workbench(qc.QObject):
         font = self.table.font()
         font.setPointSize(10)
         self.table.setFont(font)
-        self.table.setMinimumWidth(555)
-        self.table.setMinimumHeight(150)
+        self.table.setSizePolicy(qw.QSizePolicy.Expanding, qw.QSizePolicy.Ignored)
+        self.table.setMinimumHeight(105)
         layout.addWidget(self.table, 1)
 
+        fit_row = qw.QHBoxLayout()
+        self.fit_toggle = qw.QToolButton(text="Fit plot", checkable=True)
+        self.fit_toggle.setToolButtonStyle(qc.Qt.ToolButtonTextBesideIcon)
+        fit_row.addWidget(self.fit_toggle)
+        self.fit_label = qw.QLabel()
+        self.fit_label.setWordWrap(True)
+        fit_row.addWidget(self.fit_label, 1)
+        layout.addLayout(fit_row)
         self.fig = Figure(figsize=(5.2, 2.9), layout="constrained")
         self.axes = self.fig.add_subplot()
         self.canvas = FigureCanvasQTAgg(self.fig)
-        self.canvas.setMinimumHeight(200)
+        self.canvas.setMinimumHeight(175)
         self.canvas.mpl_connect("pick_event", self.plot_selected)
         layout.addWidget(self.canvas, 1)
-        self.fit_label = qw.QLabel()
-        self.fit_label.setWordWrap(True)
-        layout.addWidget(self.fit_label)
+        self._fit_plot_choice = False
+        self.fit_toggle.clicked.connect(self._remember_fit_plot_choice)
+        self.fit_toggle.toggled.connect(self._show_fit_plot)
+        self.fit_toggle.setChecked(window.height() >= FIT_PLOT_WINDOW_HEIGHT)
+        self._show_fit_plot(self.fit_toggle.isChecked())
 
         self.details = qw.QLabel()
         self.details.setTextFormat(qc.Qt.PlainText)
@@ -218,28 +242,37 @@ class Workbench(qc.QObject):
         self.details.setTextInteractionFlags(qc.Qt.TextSelectableByMouse | qc.Qt.TextSelectableByKeyboard)
         layout.addWidget(self.details)
         self.role = qw.QComboBox()
+        self.role.setAccessibleName("Receiver for pick or interval edit")
         for role in (*ROLES, "both"):
             self.role.addItem(role.capitalize(), role)
         row = qw.QHBoxLayout()
         row.addWidget(self.role)
+        row.addStretch()
         self.button(row, "earlier", "−1 sample", lambda: self.nudge(-1))
         self.button(row, "later", "+1 sample", lambda: self.nudge(1))
         self.button(row, "point", "Use point", self.use_point)
+        layout.addLayout(row)
+        row = qw.QHBoxLayout()
+        row.addWidget(qw.QLabel("Interval"))
+        self.button(row, "mask", "Mask interval", lambda: self.edit_mask(restore=False))
+        self.button(row, "restore", "Restore interval", lambda: self.edit_mask(restore=True))
+        row.addStretch()
         self.button(row, "overview", "Full waveform", self.overview)
         layout.addLayout(row)
         row = qw.QHBoxLayout()
-        self.button(row, "mask", "Mask interval", lambda: self.edit_mask(restore=False))
-        self.button(row, "restore", "Restore interval", lambda: self.edit_mask(restore=True))
+        self.button(row, "geometry", "Distances…", self.change_geometry)
+        self.button(row, "pairing", "Pair status…", self.change_pairing)
         self.button(row, "inclusion", "Toggle fit inclusion", self.toggle_inclusion)
         layout.addLayout(row)
         row = qw.QHBoxLayout()
         self.button(row, "add", "Add blow…", self.new_blow)
-        self.button(row, "geometry", "Distances…", self.change_geometry)
-        self.button(row, "pairing", "Pair status…", self.change_pairing)
+        row.addStretch()
         self.button(row, "raw_review", "Review &now", self.open_raw_review)
         self.button(row, "mark_unresolved", "Mark &unresolved", self.mark_unresolved)
         layout.addLayout(row)
 
+        panel_layout.addWidget(self.rms_panel.window_actions)
+        self.rms_panel.window_actions.hide()
         self.reason = qw.QLineEdit()
         self.reason.setPlaceholderText("Reason for edit or raw review")
         self.reason.setAccessibleName("Reason for edit")
@@ -260,8 +293,9 @@ class Workbench(qc.QObject):
         self.status.setTextFormat(qc.Qt.PlainText)
         self.status.setWordWrap(True)
         panel_layout.addWidget(self.status)
-        window.add_panel("Paired review", panel, visible=True, where=qc.Qt.RightDockWidgetArea)
+        window.add_panel("Paired review", panel, where=qc.Qt.RightDockWidgetArea)
         self.review_dock = panel.parentWidget()
+        self.review_dock.show()
         self.create_evidence_panel()
         self.role.currentIndexChanged.connect(self.update_controls)
         self.connect_rms_panel()
@@ -275,6 +309,8 @@ class Workbench(qc.QObject):
     def create_evidence_panel(self):
         panel = qw.QWidget()
         layout = qw.QVBoxLayout(panel)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
         for name in ("origin", "summary", "notice"):
             label = qw.QLabel()
             label.setTextFormat(qc.Qt.PlainText)
@@ -321,7 +357,8 @@ class Workbench(qc.QObject):
         scroll.setWidget(panel)
         dock_panel = qw.QWidget()
         dock_layout = qw.QVBoxLayout(dock_panel)
-        dock_layout.setContentsMargins(0, 0, 0, 0)
+        dock_layout.setContentsMargins(8, 0, 8, 6)
+        dock_layout.setSpacing(6)
         dock_layout.addWidget(scroll)
         row = qw.QHBoxLayout()
         self.button(row, "show_raw_span", "&Show raw span", self.show_raw_span)
@@ -384,7 +421,7 @@ class Workbench(qc.QObject):
         self._raw_gap = False
         self.evidence_dock.show()
         self.evidence_dock.raise_()
-        self.window.resizeDocks([self.evidence_dock], [500], qc.Qt.Vertical)
+        self.window.resizeDocks([self.evidence_dock], [min(500, self.window.height() // 2)], qc.Qt.Vertical)
         self.describe_evidence()
         self.update_controls()
         if point is not None or intended is not None:
@@ -593,6 +630,8 @@ class Workbench(qc.QObject):
     def create_group_panel(self):
         panel = qw.QWidget()
         layout = qw.QVBoxLayout(panel)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(6)
         actions = qw.QHBoxLayout()
         self.button(actions, "import_groups", "Import group CSV…", self.import_groups)
         self.button(actions, "review_group", "Mark reviewed", self.review_group)
@@ -649,8 +688,18 @@ class Workbench(qc.QObject):
         self.buttons[name] = button
         row.addWidget(button)
 
+    def _remember_fit_plot_choice(self):
+        self._fit_plot_choice = True
+
+    def _show_fit_plot(self, visible):
+        self.fit_toggle.setArrowType(qc.Qt.DownArrow if visible else qc.Qt.RightArrow)
+        self.canvas.setVisible(visible)
+
     def eventFilter(self, watched, event):
         event_type = event.type()
+        if event_type == qc.QEvent.Resize and watched is self.window and hasattr(self, "_fit_plot_choice"):
+            if not self._fit_plot_choice:
+                self.fit_toggle.setChecked(event.size().height() >= FIT_PLOT_WINDOW_HEIGHT)
         if (event_type == qc.QEvent.Close and watched is getattr(self, "window", None)
                 and not self.confirm_switch()):
             event.ignore()
@@ -726,6 +775,7 @@ class Workbench(qc.QObject):
         single = self.single_mode()
         self.paired_navigation.setVisible(not single)
         self.rms_panel.applied.setVisible(single)
+        self.rms_panel.window_actions.setVisible(single)
         self.review_tabs.setTabVisible(self.rms_tab, single)
         self.review_tabs.setTabVisible(0, not single)
         self.review_tabs.setTabVisible(1, not single)

@@ -14,6 +14,49 @@ HAS_DESKTOP = all(importlib.util.find_spec(name) for name in ("pyrocko", "PyQt5"
 
 @skipUnless(HAS_DESKTOP, "Install SeisSlate with the desktop extra")
 class WorkbenchTest(TestCase):
+    def test_compact_window_keeps_waveform_and_paired_actions_usable(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QApplication
+
+        from seisslate.example import load_example
+        from seisslate.ui import launch_workbench
+
+        def exercise(wb):
+            wb.window.resize(1024, 768)
+            QApplication.processEvents()
+            self.assertEqual((wb.window.width(), wb.window.height()), (1024, 768))
+            self.assertEqual(wb.window.dockWidgetArea(wb.review_dock), Qt.RightDockWidgetArea)
+            self.assertGreaterEqual(wb.viewer.width(), 350)
+            self.assertGreaterEqual(wb.viewer.height(), 300)
+            self.assertFalse(wb.canvas.isVisible())
+            self.assertIn("B01", wb.details.text())
+            self.assertTrue(wb.role.isVisibleTo(wb.window))
+            for widget in (wb.reason, wb.status, *(wb.buttons[name] for name in (
+                "point", "mask", "restore", "inclusion", "geometry", "pairing", "raw_review",
+                "mark_unresolved", "apply", "cancel", "undo", "redo",
+            ))):
+                self.assertTrue(widget.isVisibleTo(wb.window))
+                self.assertTrue(widget.visibleRegion().contains(widget.rect()), widget.accessibleName()
+                                or (widget.text() if hasattr(widget, "text") else type(widget).__name__))
+                self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width())
+                self.assertGreaterEqual(widget.height(), widget.minimumSizeHint().height())
+
+            wb.fit_toggle.setFocus()
+            QTest.keyClick(wb.fit_toggle, Qt.Key_Space)
+            self.assertTrue(wb.canvas.isVisible())
+            QTest.keyClick(wb.fit_toggle, Qt.Key_Space)
+            self.assertFalse(wb.canvas.isVisible())
+            wb.buttons["later"].setFocus()
+            QTest.keyClick(wb.buttons["later"], Qt.Key_Space)
+            self.assertTrue(wb.buttons["apply"].isEnabled())
+            self.assertIn("Preview", wb.status.text())
+            wb.buttons["cancel"].setFocus()
+            QTest.keyClick(wb.buttons["cancel"], Qt.Key_Space)
+            self.assertIsNone(wb.history.draft)
+
+        launch_workbench(load_example(), check=exercise)
+
     def test_apply_mask_undo_and_reopen(self):
         from PyQt5.QtCore import QPoint, Qt
         from PyQt5.QtTest import QTest
