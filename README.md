@@ -1,5 +1,7 @@
 # SeisSlate
 
+![SeisSlate’s masked-interval icon beside two synthetic seismic traces, with the same hammer blow marked on each.](docs/assets/seisslate-header.png)
+
 SeisSlate is a desktop app for reviewing seismic recordings in MiniSEED 2. It puts waveforms, picks, and calculated results side by side. Move an arrival pick, mask a noisy interval, or change which observations contribute to a fit. SeisSlate preserves the original recordings and saves your applied decisions so a colleague can reopen the review.
 
 [Install and launch](#install-the-desktop-pilot) · [Try the example](#try-the-synthetic-example) · [Choose a workflow](#choose-a-review-workflow) · [Save and share](#save-and-share-a-review)
