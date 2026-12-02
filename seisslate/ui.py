@@ -19,6 +19,7 @@ from pyrocko.gui.snuffler.marker import Marker
 from pyrocko.gui.snuffler.snuffling import Snuffling
 from pyrocko.trace import Trace
 
+from .paired_import import can_import_paired_csv, preview_paired_csv, write_paired_csv_template
 from .analysis import Analysis, analyze
 from .evidence import PickDecision, RawConfirmation, RawEvidenceView, require_reason
 from .example import load_example
@@ -157,6 +158,10 @@ class Workbench(qc.QObject):
         self.export_rms_action.triggered.connect(self.wrap(self.export_rms_review))
         self.export_rms_action.setVisible(False)
         file_menu.addAction(self.open_single_action)
+        self.import_paired_action = file_menu.addAction("Import picks CSV…")
+        self.import_paired_action.triggered.connect(self.wrap(self.import_picks_csv))
+        self.paired_template_action = file_menu.addAction("Save picks template…")
+        self.paired_template_action.triggered.connect(self.wrap(self.save_picks_template))
         self.open_pair_action.setShortcut(qg.QKeySequence.Open)
         self.save_action.setShortcut(qg.QKeySequence.Save)
 
@@ -893,6 +898,9 @@ class Workbench(qc.QObject):
         if not fit.observations:
             details.append("No observations have been entered. Choose Add blow… and then Apply.")
             choices.append(("Add blow…", self._add_analysis_blow))
+            if self.import_paired_action.isEnabled():
+                choices.append((self.import_paired_action.text(), self.import_paired_action.trigger))
+                choices.append((self.paired_template_action.text(), self.paired_template_action.trigger))
         if fit.slope_m_per_s is None:
             details.append(
                 "Mark a point on each receiver track and choose Use point, then Apply. Set Pair status… and "
@@ -900,6 +908,40 @@ class Workbench(qc.QObject):
                 "for pick, pairing, distance and inclusion details."
             )
         return details, choices
+
+    def import_picks_csv(self):
+        if self._active is None or not can_import_paired_csv(self.history):
+            raise ValueError("Open a fresh receiver pair before importing picks.")
+        name, _ = qw.QFileDialog.getOpenFileName(self.window, "Import paired picks", "", "CSV (*.csv)")
+        if not name:
+            return
+        revision = preview_paired_csv(name, self.catalog, self.history)
+        proposed = analyze(self.catalog, self.history.revisions[0].state, revision.state).reviewed
+        self.render_markers()
+        self.update_controls()
+        dialog = qw.QMessageBox(self.window)
+        dialog.setWindowTitle("Paired picks preview")
+        dialog.setTextFormat(qc.Qt.PlainText)
+        dialog.setText(f"{len(proposed.observations)} observations · {len(proposed.blow_ids)} eligible for the fit")
+        dialog.setInformativeText(
+            f"{proposed.diagnostic}\n\nChoose OK to keep this preview, then Apply in the workbench."
+        )
+        dialog.setDetailedText("\n".join(
+            f"{row.blow_id} · {row.status.replace('_', ' ')}"
+            + (f" · {row.reason}" if row.reason else "")
+            for row in proposed.observations
+        ))
+        dialog.setStandardButtons(qw.QMessageBox.Ok | qw.QMessageBox.Cancel)
+        keep_preview = dialog.exec_() == qw.QMessageBox.Ok
+        dialog.deleteLater()
+        if not keep_preview:
+            self.cancel()
+
+    def save_picks_template(self):
+        name, _ = qw.QFileDialog.getSaveFileName(self.window, "Save paired picks template", "picks.csv", "CSV (*.csv)")
+        if name:
+            write_paired_csv_template(name, self.catalog, self.history, session_path=self.session_path)
+            self.status.setText(f"Saved {Path(name).name}")
 
     def _focus_review(self, index, control):
         self.review_dock.show()
@@ -1552,6 +1594,9 @@ class Workbench(qc.QObject):
         return tuple(issues) or ("original",)
 
     def update_controls(self):
+        paired = self._active is not None and self.history.current.state.pinned_pair is not None
+        self.import_paired_action.setEnabled(paired and can_import_paired_csv(self.history))
+        self.paired_template_action.setEnabled(paired and self.history.draft is None)
         if self._active is None:
             for button in self.buttons.values():
                 button.setEnabled(False)
