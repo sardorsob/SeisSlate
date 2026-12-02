@@ -14,6 +14,201 @@ HAS_DESKTOP = all(importlib.util.find_spec(name) for name in ("pyrocko", "PyQt5"
 
 @skipUnless(HAS_DESKTOP, "Install SeisSlate with the desktop extra")
 class WorkbenchTest(TestCase):
+    def inspect_analysis(self, wb, choice, *expected):
+        from PyQt5.QtCore import QTimer
+        from PyQt5.QtWidgets import QApplication, QMessageBox
+
+        action = getattr(wb, "analyze_action", None)
+        self.assertIsNotNone(action, "Analyze must be available even on startup.")
+        self.assertTrue(action.isEnabled())
+        captured = {}
+
+        def inspect():
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, QMessageBox):
+                captured["text"] = dialog.text() + "\n" + dialog.informativeText()
+                buttons = {button.text(): button for button in dialog.buttons()}
+                captured["choices"] = set(buttons)
+                button = buttons.get(choice)
+                if button is None:
+                    dialog.close()
+                else:
+                    button.click()
+
+        QTimer.singleShot(0, inspect)
+        action.trigger()
+        self.assertIn(choice, captured.get("choices", {}))
+        for fragment in expected:
+            self.assertIn(fragment, captured["text"])
+        return captured["choices"]
+
+    def test_analyze_guides_a_raw_pair_through_manual_fit_and_reopen(self):
+        from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+        from pyrocko.gui.snuffler.marker import Marker
+
+        from seisslate.ui import launch_workbench
+
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
+
+        def exercise(wb):
+            with patch.object(QFileDialog, "getOpenFileName", side_effect=[
+                (str(fixture / "original.mseed"), ""), (str(fixture / "calibration.mseed"), ""),
+            ]), patch.object(QInputDialog, "getMultiLineText", return_value=("", True)):
+                choices = self.inspect_analysis(wb, "Open pair…", "MiniSEED 2", "distinct channel IDs")
+            self.assertTrue({"Open single channel…", "Open review…", "Try synthetic example"} <= set(choices))
+            self.assertEqual(wb.table.rowCount(), 0)
+            self.assertEqual(wb.history.current.revision_id, 0)
+
+            with patch.object(QInputDialog, "getText", return_value=("B01", True)):
+                self.inspect_analysis(wb, "Add blow…", "No observations", "Use point", "Apply",
+                                      "Imported reference curves unavailable")
+            self.assertEqual(wb.table.rowCount(), 0)
+            draft = wb.history.draft
+            choices = self.inspect_analysis(wb, "Return to preview", "Applied revision 0", "Apply or Cancel")
+            self.assertNotIn("Add blow…", choices)
+            self.assertIs(wb.history.draft, draft)
+            wb.buttons["apply"].click()
+            self.inspect_analysis(wb, "Show paired review", "1 incomplete", "At least two valid included pairs")
+
+            def complete(blow_id, points, distances):
+                wb.select_blow(blow_id, zoom=False)
+                for role, offset in zip(("original", "calibration"), points, strict=True):
+                    wb.role.setCurrentIndex(wb.role.findData(role))
+                    channel = tuple(wb.receivers[role].channel.split("."))
+                    stamp = 946_684_800 + offset
+                    marker = Marker([channel], stamp, stamp)
+                    wb.viewer.add_marker(marker)
+                    wb.viewer.set_selected_markers([marker])
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.Ok):
+                        wb.buttons["point"].click()
+                    wb.buttons["apply"].click()
+                with patch.object(QInputDialog, "getItem", return_value=("confirmed", True)):
+                    wb.buttons["pairing"].click()
+                wb.buttons["apply"].click()
+                with patch.object(QInputDialog, "getText", side_effect=[(str(d), True) for d in distances]):
+                    wb.buttons["geometry"].click()
+                wb.buttons["apply"].click()
+                wb.buttons["inclusion"].click()
+                wb.buttons["apply"].click()
+
+            complete("B01", (0.36, 0.40), (42, 60))
+            self.inspect_analysis(wb, "Show paired review", "1 usable", "Numerical fit unavailable")
+            with patch.object(QInputDialog, "getText", return_value=("B02", True)):
+                wb.buttons["add"].click()
+            wb.buttons["apply"].click()
+            complete("B02", (0.815, 0.80), (69.5, 60))
+            wb.review_tabs.setCurrentIndex(1)
+            wb.fit_toggle.setChecked(False)
+            self.inspect_analysis(wb, "Show paired review", "2 usable", "500.00 m/s",
+                                  "zero residual degrees of freedom", "Field velocity withheld")
+            self.assertEqual(wb.review_tabs.currentIndex(), 0)
+            self.assertTrue(wb.fit_toggle.isChecked())
+            self.assertEqual(wb.table.rowCount(), 2)
+
+            wb.select_blow("B01", role="original")
+            wb.buttons["raw_review"].click()
+            wb.evidence_reviewer.setText("Reviewer")
+            self.inspect_analysis(wb, "Return to raw evidence", "Show raw span", "Confirm review", "Apply")
+            self.assertEqual(wb.evidence_reviewer.text(), "Reviewer")
+            self.assertIsNone(wb.history.draft)
+            wb.reason.setText("Checked source samples")
+            wb.buttons["confirm_raw_review"].click()
+            raw_draft = wb.history.draft
+            self.assertIsNotNone(raw_draft)
+            wb.evidence_dock.hide()
+            self.inspect_analysis(wb, "Review raw preview", "500.00 m/s", "Apply or Cancel")
+            self.assertTrue(wb.evidence_dock.isVisible())
+            self.assertIs(wb.history.draft, raw_draft)
+            wb.buttons["cancel"].click()
+            wb.close_raw_review()
+
+            with TemporaryDirectory() as directory:
+                session = Path(directory) / "manual pair.json"
+                with patch.object(QFileDialog, "getSaveFileName", return_value=(str(session), "")):
+                    wb.save_action.trigger()
+                before = wb.history
+                with patch.object(QFileDialog, "getOpenFileName", return_value=(str(session), "")):
+                    wb.open_session_action.trigger()
+                self.assertIsNot(wb.history, before)
+                self.assertEqual(wb.history.current, before.current)
+                self.inspect_analysis(wb, "Show paired review", "500.00 m/s", "Field velocity withheld")
+
+        launch_workbench(check=exercise)
+
+    def test_analyze_rms_keeps_window_edits_and_preview_separate(self):
+        from PyQt5.QtWidgets import QFileDialog
+
+        from seisslate.ui import launch_workbench
+
+        source = Path(__file__).resolve().parents[1] / "fixtures" / "rms-comparison" / "integer.mseed"
+
+        def exercise(wb):
+            with patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
+                self.inspect_analysis(wb, "Open single channel…", "MiniSEED 2")
+            self.inspect_analysis(wb, "Show Event / Background", "Missing window", "equal-length", "Preview windows")
+            self.assertEqual(wb.review_tabs.currentIndex(), wb.rms_tab)
+            base = wb.history.current
+            panel = wb.rms_panel
+            panel.event.start.setText("0")
+            panel.event.stop.setText("2")
+            panel.background.start.setText("6")
+            panel.background.stop.setText("8")
+            self.inspect_analysis(wb, "Show Event / Background", "Window edits pending", "Missing window")
+            self.assertIsNone(wb.history.draft)
+            panel.preview_button.click()
+            draft = wb.history.draft
+            self.assertIsNotNone(draft)
+            self.inspect_analysis(wb, "Show Event / Background", "Missing window", "Apply or Cancel")
+            self.assertIs(wb.history.draft, draft)
+            self.assertIs(wb.history.current, base)
+            wb.buttons["apply"].click()
+            self.inspect_analysis(wb, "Show Event / Background", "Contrast", "Epoch unknown", "raw units unknown")
+
+        launch_workbench(check=exercise)
+
+    def test_compact_window_keeps_waveform_and_paired_actions_usable(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QApplication
+
+        from seisslate.example import load_example
+        from seisslate.ui import launch_workbench
+
+        def exercise(wb):
+            wb.window.resize(1024, 768)
+            QApplication.processEvents()
+            self.assertEqual((wb.window.width(), wb.window.height()), (1024, 768))
+            self.assertEqual(wb.window.dockWidgetArea(wb.review_dock), Qt.RightDockWidgetArea)
+            self.assertGreaterEqual(wb.viewer.width(), 350)
+            self.assertGreaterEqual(wb.viewer.height(), 300)
+            self.assertFalse(wb.canvas.isVisible())
+            self.assertIn("B01", wb.details.text())
+            self.assertTrue(wb.role.isVisibleTo(wb.window))
+            for widget in (wb.reason, wb.status, *(wb.buttons[name] for name in (
+                "point", "mask", "restore", "inclusion", "geometry", "pairing", "raw_review",
+                "mark_unresolved", "apply", "cancel", "undo", "redo",
+            ))):
+                self.assertTrue(widget.isVisibleTo(wb.window))
+                self.assertTrue(widget.visibleRegion().contains(widget.rect()), widget.accessibleName()
+                                or (widget.text() if hasattr(widget, "text") else type(widget).__name__))
+                self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width())
+                self.assertGreaterEqual(widget.height(), widget.minimumSizeHint().height())
+
+            wb.fit_toggle.setFocus()
+            QTest.keyClick(wb.fit_toggle, Qt.Key_Space)
+            self.assertTrue(wb.canvas.isVisible())
+            QTest.keyClick(wb.fit_toggle, Qt.Key_Space)
+            self.assertFalse(wb.canvas.isVisible())
+            wb.buttons["later"].setFocus()
+            QTest.keyClick(wb.buttons["later"], Qt.Key_Space)
+            self.assertTrue(wb.buttons["apply"].isEnabled())
+            self.assertIn("Preview", wb.status.text())
+            wb.buttons["cancel"].setFocus()
+            QTest.keyClick(wb.buttons["cancel"], Qt.Key_Space)
+            self.assertIsNone(wb.history.draft)
+
+        launch_workbench(load_example(), check=exercise)
+
     def test_apply_mask_undo_and_reopen(self):
         from PyQt5.QtCore import QPoint, Qt
         from PyQt5.QtTest import QTest

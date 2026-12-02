@@ -18,3 +18,6 @@ seisslate = "seisslate.ui:main"
 
 [tool.setuptools.packages.find]
 include = ["seisslate*"]
+
+[tool.setuptools.package-data]
+seisslate = ["assets/seisslate.png"]

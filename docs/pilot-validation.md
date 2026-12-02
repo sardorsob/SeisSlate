@@ -26,7 +26,23 @@ The evidence panel compares each declared receiver channel with the embedded cha
 
 The CSV uses UTF-8 and requires `group_id` and `start_utc`. Give each row either `end_utc` or `duration_s`, in seconds. Windows include their start and exclude their end. Enter ISO 8601 times with `Z` or `+00:00`. Optional columns are `time_basis`, `source_position_id`, `original_channel`, `calibration_channel`, `timing_note`, and `geometry_note`. Use the receiver columns for the exact expected channel IDs. The review stores each row's source filename, SHA-256 and row number.
 
-Check that applying the import creates zero picks and leaves the existing fit unchanged. Undo, redo, and reopen the session. Verify that the group windows and evidence survive and that a CSV with an invalid or duplicate row produces a line-level error without changing the review. Keep the source log and write the reviewed CSV to a separate file. Version 1 sessions reopen with their existing history and an empty group queue. Version 2 sessions retain their groups and links. Saving a paired review writes version 3. To reopen the upgraded file, use a SeisSlate build that supports version 3.
+Check that applying the import creates zero picks and leaves the existing fit unchanged. Undo, redo, and reopen the session. Verify that the group windows and evidence survive and that a CSV with an invalid or duplicate row produces a line-level error without changing the review. Keep the source log and write the reviewed CSV to a separate file. Version 1 sessions reopen with their existing history and an empty group queue. Version 2 sessions retain their groups and links. Saving a paired review writes version 3, or version 4 when its history contains a paired picks CSV import. Reopen it with a SeisSlate build that supports the saved version.
+
+## Analyze your own MiniSEED
+
+Use **Analyze…** after opening a recording. In a paired review it shows the applied observation and fit status and explains how to add the evidence needed for a fit. In single-channel mode it takes you to **Event / Background**. Finish or cancel any active preview before starting a new analysis decision. You can cancel a large MiniSEED load while the previous review stays open.
+
+Two receiver recordings supply waveforms and sample times. For a paired fit, also supply same-blow picks, source-to-receiver distances in metres, and which observations to include. A numerical slope and a field velocity interpretation have separate requirements.
+
+### Import paired picks from a CSV
+
+1. Open two distinct MiniSEED 2 recordings and choose the two receiver channels. Start with a fresh paired review.
+2. Choose **File → Save picks template…**. The starter row contains the schema version, trace IDs, and fingerprints for the assigned receivers.
+3. Add one row per blow. Keep the assigned receiver IDs and hashes. Enter pick times with an explicit UTC offset, distances in metres, pair status, and requested fit inclusion. Use `confirmed`, `ambiguous` or `unmatched` for pair status and `true` or `false` for inclusion. Give a reason for an unconfirmed or excluded row. A timing note is optional and must agree across rows.
+4. Choose **Import picks CSV…** from **Analyze…** or **File**. Check the preview and its row details. Click **Apply** to keep the imported observations. A blank pick or a well-formed time that cannot be mapped to an exact recorded sample stays unresolved. Malformed or mismatched inputs are rejected before a preview is created.
+5. Save the review. Reopening verifies the original waveform files. The saved import record includes the CSV filename, checksum, schema version and source row numbers. Undo returns a fresh paired review to its original empty state and Redo restores the import.
+
+The reviewed fit uses eligible imported observations after Apply. The synthetic example’s reference curves are specific to its original observations.
 
 ## Single-channel RMS review
 
@@ -73,6 +89,19 @@ python -B tools/benchmark_review.py --output-dir outputs/review-benchmark
 ```
 
 The benchmark records a fresh-process observation and 20 warm observations per measured operation. The workloads include the hammer fixture, one and 24 hours of synthetic waveform data, two one-million-sample windows, and a 1,000-revision review. The current report records the host and Qt backend, dataset preparation, individual timings, process peak memory, session sizes, failures, and a comparison against the pre-RMS hammer workbench. Report results from a native Windows host, Windows emulation, and macOS offscreen as distinct measurements.
+
+## Build a local macOS app
+
+From the checkout on Apple Silicon with Python 3.13, create a separate build environment and run the pinned bundle recipe.
+
+```sh
+python3.13 -m venv build/macos/venv
+build/macos/venv/bin/python -m pip install --only-binary=:all: -r tools/macos-build-requirements.txt
+build/macos/venv/bin/python -m pip install --no-build-isolation --no-deps .
+build/macos/venv/bin/python -m PyInstaller --noconfirm --workpath build/macos/work --distpath dist tools/macos_app.spec
+```
+
+Open `dist/SeisSlate.app` from Finder. The bundle includes the synthetic example and its expected source checksums. Try **Synthetic example**, confirm that the waveforms, table, and fit load, then save and reopen a review. Repeat after copying the app to a folder outside the checkout. Build and use this bundle locally. Downloadable distribution has a separate signing and verification process. [Apple distribution guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
 ## Windows workstation
 

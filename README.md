@@ -1,5 +1,7 @@
 # SeisSlate
 
+![SeisSlate’s masked-interval icon beside two synthetic seismic traces, with the same hammer blow marked on each.](docs/assets/seisslate-header.png)
+
 SeisSlate is a desktop app for reviewing seismic recordings in MiniSEED 2. It puts waveforms, picks, and calculated results side by side. Move an arrival pick, mask a noisy interval, or change which observations contribute to a fit. SeisSlate preserves the original recordings and saves your applied decisions so a colleague can reopen the review.
 
 [Install and launch](#install-the-desktop-pilot) · [Try the example](#try-the-synthetic-example) · [Choose a workflow](#choose-a-review-workflow) · [Save and share](#save-and-share-a-review)
@@ -35,6 +37,8 @@ python3.13 -m venv .venv
 .venv/bin/seisslate
 ```
 
+For Finder launch, build the local macOS app from the checkout. [Build SeisSlate.app](docs/pilot-validation.md#build-a-local-macos-app)
+
 Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native Windows workstation and field validation are pending. [Pilot validation](docs/pilot-validation.md)
 
 ## Try the synthetic example
@@ -46,6 +50,8 @@ Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native
 The example also includes a missing arrival at a recording gap. Use the full walkthrough to try masking, restoring, and excluding a blow from the fit. [Synthetic walkthrough](docs/pilot-validation.md#synthetic-review)
 
 ## Choose a review workflow
+
+After opening your own recording, choose **Analyze…** to check what is ready and find the next action. For a fresh paired review, you can enter observations in the workbench or prepare them in the CSV template. [Analyze and import paired picks](docs/pilot-validation.md#analyze-your-own-miniseed)
 
 | To do this | Where to start |
 | --- | --- |

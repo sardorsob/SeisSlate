@@ -19,6 +19,7 @@ from pyrocko.gui.snuffler.marker import Marker
 from pyrocko.gui.snuffler.snuffling import Snuffling
 from pyrocko.trace import Trace
 
+from .paired_import import can_import_paired_csv, preview_paired_csv, write_paired_csv_template
 from .analysis import Analysis, analyze
 from .evidence import PickDecision, RawConfirmation, RawEvidenceView, require_reason
 from .example import load_example
@@ -31,6 +32,7 @@ from .review import (
 )
 from .rms import RmsReview, RmsWindow, measure_review
 from .rms_view import RawBand, RmsPanel, boundary_ns
+from .source_loading import SourceLoader
 from .sources import NS_PER_SECOND, SampleRef, SampleSpan, Segment, SourceCatalog, load_source, utc_ns
 
 
@@ -39,6 +41,7 @@ MINISEED_FILTER = "MiniSEED (*.mseed *.miniseed *.seed *.ms *.MSD);;All files (*
 SESSION_FILTER = "SeisSlate review (*.json)"
 NOT_AVAILABLE = "—"
 MIN_WAVEFORM_VIEW_S = 0.05
+FIT_PLOT_WINDOW_HEIGHT = 850
 
 
 def _utc(nanoseconds: int) -> str:
@@ -84,11 +87,17 @@ class LabeledInterval(Marker):
         return self.label
 
 
+# Keep the common small-file path immediate; send larger reads off the GUI thread.
+BACKGROUND_SOURCE_BYTES = 8 * 1024 * 1024
+
+
 class Workbench(qc.QObject):
     def __init__(self, window, initial=None, *, fixture=None):
         super().__init__(window)
         self.window = window
         self.fixture = fixture
+        self._source_loader = SourceLoader(self)
+        self._load_dialog: qw.QProgressDialog | None = None
         self.viewer = window.get_view()
         self.viewer.setAcceptDrops(False)
         file_menu = next(action.menu() for action in window.menuBar().actions() if action.text() == "&File")
@@ -124,11 +133,17 @@ class Workbench(qc.QObject):
         self._rms_preview_form = None
 
         window.setWindowTitle("SeisSlate")
+        icon = Path(__file__).with_name("assets") / "seisslate.png"
+        if icon.is_file():
+            window.setWindowIcon(qg.QIcon(str(icon)))
         window.resize(1440, 920)
         window.installEventFilter(self)
         self.viewer.installEventFilter(self)
         self.viewer.marker_selection_changed.connect(self.link_marker_selection)
         toolbar = window.addToolBar("Review files")
+        self.analyze_action = toolbar.addAction("Analyze…")
+        self.analyze_action.triggered.connect(self.wrap(self.show_analysis))
+        toolbar.addSeparator()
         for name, label, method in (
             ("open_pair_action", "Open pair…", self.open_pair),
             ("open_single_action", "Open single channel…", self.open_single),
@@ -137,21 +152,30 @@ class Workbench(qc.QObject):
             ("save_action", "Save review…", self.save_review),
             ("export_action", "Export CSV…", self.export_review),
         ):
+            if name == "save_action":
+                toolbar.addSeparator()
             action = toolbar.addAction(label)
             action.triggered.connect(self.wrap(method))
             setattr(self, name, action)
         file_menu.addSeparator()
+        file_menu.addAction(self.analyze_action)
         self.export_evidence_action = file_menu.addAction("Export evidence CSV…")
         self.export_evidence_action.triggered.connect(self.wrap(self.export_evidence_review))
         self.export_rms_action = file_menu.addAction("Export RMS review CSV…")
         self.export_rms_action.triggered.connect(self.wrap(self.export_rms_review))
         self.export_rms_action.setVisible(False)
         file_menu.addAction(self.open_single_action)
+        self.import_paired_action = file_menu.addAction("Import picks CSV…")
+        self.import_paired_action.triggered.connect(self.wrap(self.import_picks_csv))
+        self.paired_template_action = file_menu.addAction("Save picks template…")
+        self.paired_template_action.triggered.connect(self.wrap(self.save_picks_template))
         self.open_pair_action.setShortcut(qg.QKeySequence.Open)
         self.save_action.setShortcut(qg.QKeySequence.Save)
 
         panel = qw.QWidget()
         panel_layout = qw.QVBoxLayout(panel)
+        panel_layout.setContentsMargins(8, 8, 8, 8)
+        panel_layout.setSpacing(6)
         self.source_label = qw.QLabel("Open a recording pair, a single channel, a saved review, or the synthetic example.")
         self.source_label.setTextFormat(qc.Qt.PlainText)
         self.source_label.setWordWrap(True)
@@ -177,9 +201,15 @@ class Workbench(qc.QObject):
 
         self.review_tabs = qw.QTabWidget()
         panel_layout.addWidget(self.review_tabs, 1)
+        paired_scroll = qw.QScrollArea()
+        paired_scroll.setFrameShape(qw.QFrame.NoFrame)
+        paired_scroll.setWidgetResizable(True)
         paired = qw.QWidget()
         layout = qw.QVBoxLayout(paired)
-        self.review_tabs.addTab(paired, "Paired review")
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(6)
+        paired_scroll.setWidget(paired)
+        self.review_tabs.addTab(paired_scroll, "Paired review")
         self.review_tabs.addTab(self.create_group_panel(), "Hammer groups")
         self.rms_tab = self.review_tabs.addTab(self.rms_panel, "Event / Background")
         self.review_tabs.setTabVisible(self.rms_tab, False)
@@ -198,19 +228,29 @@ class Workbench(qc.QObject):
         font = self.table.font()
         font.setPointSize(10)
         self.table.setFont(font)
-        self.table.setMinimumWidth(555)
-        self.table.setMinimumHeight(150)
+        self.table.setSizePolicy(qw.QSizePolicy.Expanding, qw.QSizePolicy.Ignored)
+        self.table.setMinimumHeight(105)
         layout.addWidget(self.table, 1)
 
+        fit_row = qw.QHBoxLayout()
+        self.fit_toggle = qw.QToolButton(text="Fit plot", checkable=True)
+        self.fit_toggle.setToolButtonStyle(qc.Qt.ToolButtonTextBesideIcon)
+        fit_row.addWidget(self.fit_toggle)
+        self.fit_label = qw.QLabel()
+        self.fit_label.setWordWrap(True)
+        fit_row.addWidget(self.fit_label, 1)
+        layout.addLayout(fit_row)
         self.fig = Figure(figsize=(5.2, 2.9), layout="constrained")
         self.axes = self.fig.add_subplot()
         self.canvas = FigureCanvasQTAgg(self.fig)
-        self.canvas.setMinimumHeight(200)
+        self.canvas.setMinimumHeight(175)
         self.canvas.mpl_connect("pick_event", self.plot_selected)
         layout.addWidget(self.canvas, 1)
-        self.fit_label = qw.QLabel()
-        self.fit_label.setWordWrap(True)
-        layout.addWidget(self.fit_label)
+        self._fit_plot_choice = False
+        self.fit_toggle.clicked.connect(self._remember_fit_plot_choice)
+        self.fit_toggle.toggled.connect(self._show_fit_plot)
+        self.fit_toggle.setChecked(window.height() >= FIT_PLOT_WINDOW_HEIGHT)
+        self._show_fit_plot(self.fit_toggle.isChecked())
 
         self.details = qw.QLabel()
         self.details.setTextFormat(qc.Qt.PlainText)
@@ -218,28 +258,37 @@ class Workbench(qc.QObject):
         self.details.setTextInteractionFlags(qc.Qt.TextSelectableByMouse | qc.Qt.TextSelectableByKeyboard)
         layout.addWidget(self.details)
         self.role = qw.QComboBox()
+        self.role.setAccessibleName("Receiver for pick or interval edit")
         for role in (*ROLES, "both"):
             self.role.addItem(role.capitalize(), role)
         row = qw.QHBoxLayout()
         row.addWidget(self.role)
+        row.addStretch()
         self.button(row, "earlier", "−1 sample", lambda: self.nudge(-1))
         self.button(row, "later", "+1 sample", lambda: self.nudge(1))
         self.button(row, "point", "Use point", self.use_point)
+        layout.addLayout(row)
+        row = qw.QHBoxLayout()
+        row.addWidget(qw.QLabel("Interval"))
+        self.button(row, "mask", "Mask interval", lambda: self.edit_mask(restore=False))
+        self.button(row, "restore", "Restore interval", lambda: self.edit_mask(restore=True))
+        row.addStretch()
         self.button(row, "overview", "Full waveform", self.overview)
         layout.addLayout(row)
         row = qw.QHBoxLayout()
-        self.button(row, "mask", "Mask interval", lambda: self.edit_mask(restore=False))
-        self.button(row, "restore", "Restore interval", lambda: self.edit_mask(restore=True))
+        self.button(row, "geometry", "Distances…", self.change_geometry)
+        self.button(row, "pairing", "Pair status…", self.change_pairing)
         self.button(row, "inclusion", "Toggle fit inclusion", self.toggle_inclusion)
         layout.addLayout(row)
         row = qw.QHBoxLayout()
         self.button(row, "add", "Add blow…", self.new_blow)
-        self.button(row, "geometry", "Distances…", self.change_geometry)
-        self.button(row, "pairing", "Pair status…", self.change_pairing)
+        row.addStretch()
         self.button(row, "raw_review", "Review &now", self.open_raw_review)
         self.button(row, "mark_unresolved", "Mark &unresolved", self.mark_unresolved)
         layout.addLayout(row)
 
+        panel_layout.addWidget(self.rms_panel.window_actions)
+        self.rms_panel.window_actions.hide()
         self.reason = qw.QLineEdit()
         self.reason.setPlaceholderText("Reason for edit or raw review")
         self.reason.setAccessibleName("Reason for edit")
@@ -260,8 +309,9 @@ class Workbench(qc.QObject):
         self.status.setTextFormat(qc.Qt.PlainText)
         self.status.setWordWrap(True)
         panel_layout.addWidget(self.status)
-        window.add_panel("Paired review", panel, visible=True, where=qc.Qt.RightDockWidgetArea)
+        window.add_panel("Paired review", panel, where=qc.Qt.RightDockWidgetArea)
         self.review_dock = panel.parentWidget()
+        self.review_dock.show()
         self.create_evidence_panel()
         self.role.currentIndexChanged.connect(self.update_controls)
         self.connect_rms_panel()
@@ -275,6 +325,8 @@ class Workbench(qc.QObject):
     def create_evidence_panel(self):
         panel = qw.QWidget()
         layout = qw.QVBoxLayout(panel)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
         for name in ("origin", "summary", "notice"):
             label = qw.QLabel()
             label.setTextFormat(qc.Qt.PlainText)
@@ -321,7 +373,8 @@ class Workbench(qc.QObject):
         scroll.setWidget(panel)
         dock_panel = qw.QWidget()
         dock_layout = qw.QVBoxLayout(dock_panel)
-        dock_layout.setContentsMargins(0, 0, 0, 0)
+        dock_layout.setContentsMargins(8, 0, 8, 6)
+        dock_layout.setSpacing(6)
         dock_layout.addWidget(scroll)
         row = qw.QHBoxLayout()
         self.button(row, "show_raw_span", "&Show raw span", self.show_raw_span)
@@ -384,7 +437,7 @@ class Workbench(qc.QObject):
         self._raw_gap = False
         self.evidence_dock.show()
         self.evidence_dock.raise_()
-        self.window.resizeDocks([self.evidence_dock], [500], qc.Qt.Vertical)
+        self.window.resizeDocks([self.evidence_dock], [min(500, self.window.height() // 2)], qc.Qt.Vertical)
         self.describe_evidence()
         self.update_controls()
         if point is not None or intended is not None:
@@ -593,6 +646,8 @@ class Workbench(qc.QObject):
     def create_group_panel(self):
         panel = qw.QWidget()
         layout = qw.QVBoxLayout(panel)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(6)
         actions = qw.QHBoxLayout()
         self.button(actions, "import_groups", "Import group CSV…", self.import_groups)
         self.button(actions, "review_group", "Mark reviewed", self.review_group)
@@ -649,12 +704,24 @@ class Workbench(qc.QObject):
         self.buttons[name] = button
         row.addWidget(button)
 
+    def _remember_fit_plot_choice(self):
+        self._fit_plot_choice = True
+
+    def _show_fit_plot(self, visible):
+        self.fit_toggle.setArrowType(qc.Qt.DownArrow if visible else qc.Qt.RightArrow)
+        self.canvas.setVisible(visible)
+
     def eventFilter(self, watched, event):
         event_type = event.type()
-        if (event_type == qc.QEvent.Close and watched is getattr(self, "window", None)
-                and not self.confirm_switch()):
-            event.ignore()
-            return True
+        if event_type == qc.QEvent.Resize and watched is self.window and hasattr(self, "_fit_plot_choice"):
+            if not self._fit_plot_choice:
+                self.fit_toggle.setChecked(event.size().height() >= FIT_PLOT_WINDOW_HEIGHT)
+        if event_type == qc.QEvent.Close and watched is getattr(self, "window", None):
+            if not self.confirm_switch():
+                event.ignore()
+                return True
+            self._cancel_recording_load()
+            self._source_loader.close()
         if event_type == qc.QEvent.KeyPress and watched is getattr(self, "viewer", None):
             protected = (qc.Qt.Key_Left, qc.Qt.Key_Right, qc.Qt.Key_Backspace, qc.Qt.Key_Delete)
             if event.key() in protected and any(
@@ -726,6 +793,7 @@ class Workbench(qc.QObject):
         single = self.single_mode()
         self.paired_navigation.setVisible(not single)
         self.rms_panel.applied.setVisible(single)
+        self.rms_panel.window_actions.setVisible(single)
         self.review_tabs.setTabVisible(self.rms_tab, single)
         self.review_tabs.setTabVisible(0, not single)
         self.review_tabs.setTabVisible(1, not single)
@@ -758,6 +826,7 @@ class Workbench(qc.QObject):
         self.overview()
 
     def open_example(self):
+        self._cancel_recording_load()
         if not self.confirm_switch():
             return
         fixture = self.fixture
@@ -768,15 +837,219 @@ class Workbench(qc.QObject):
                 return
         self.set_session(*load_example(fixture))
 
+    def show_analysis(self):
+        dialog = qw.QMessageBox(self.window)
+        dialog.setWindowTitle("Analyze")
+        dialog.setTextFormat(qc.Qt.PlainText)
+        dialog.setStandardButtons(qw.QMessageBox.Close)
+        dialog.setDefaultButton(qw.QMessageBox.Close)
+        dialog.setEscapeButton(qw.QMessageBox.Close)
+        if self._active is None:
+            dialog.setText("Open recordings for analysis")
+            dialog.setInformativeText(
+                "Paired review starts with two distinct MiniSEED 2 files and distinct channel IDs.\n"
+                "Open one recorded channel for Event / Background RMS review."
+            )
+            choices = [
+                (self.open_pair_action.text(), self.open_pair_action.trigger),
+                (self.open_single_action.text(), self.open_single_action.trigger),
+                (self.open_session_action.text(), self.open_session_action.trigger),
+                ("Try synthetic example", self.example_action.trigger),
+            ]
+        elif self.single_mode():
+            dialog.setText("Event / Background")
+            panel = self.rms_panel
+            if self.buttons["apply"].isEnabled():
+                next_step = "A preview is ready. Apply or Cancel preview before starting another edit."
+                focus = self.buttons["apply"]
+            elif self.rms_form_dirty():
+                next_step = "Window edits pending. Choose Preview windows or Cancel preview."
+                focus = panel.preview_button
+            else:
+                next_step = "Select two complete, equal-length windows. Choose Preview windows, then Apply."
+                focus = panel.event.use_marker
+            dialog.setInformativeText(f"{panel.applied.text()}\n\n{next_step}")
+            choices = [("Show Event / Background", lambda: self._focus_review(self.rms_tab, focus))]
+        else:
+            dialog.setText("Paired review")
+            details, choices = self.paired_analysis_actions()
+            dialog.setInformativeText("\n\n".join(details))
+        buttons = {dialog.addButton(label, qw.QMessageBox.ActionRole): show for label, show in choices}
+        dialog.exec_()
+        chosen = buttons.get(dialog.clickedButton())
+        dialog.deleteLater()
+        if chosen is not None:
+            chosen()
+
+    def paired_analysis_actions(self):
+        fit = self.result.reviewed
+        incomplete = sum(row.status not in ("valid", "excluded") for row in fit.observations)
+        excluded = sum(row.status == "excluded" for row in fit.observations)
+        details = [
+            f"Applied revision {self.history.current.revision_id} · {len(fit.blow_ids)} usable in fit · "
+            f"{incomplete} incomplete · {excluded} excluded.",
+        ]
+        if fit.slope_m_per_s is None:
+            details.append(f"Numerical fit unavailable. {fit.diagnostic}")
+        else:
+            details.append(f"Numerical fit. {self.fit_label.text()}\n{fit.diagnostic}")
+        details.append(self.result.field_interpretation)
+        if not self.result.baseline_all.observations:
+            details.append("Imported reference curves unavailable for this review.")
+        if self._raw_draft is not None and not self._raw_dirty:
+            details.append(
+                "A raw review preview is active. Apply or Cancel preview. "
+                "Confirm the review again if you change its evidence fields."
+            )
+            return details, [("Review raw preview", self._show_raw_analysis)]
+        if self._raw_draft is not None or (
+            self.history.draft is None and self._evidence_target is not None and self.evidence_dock.isVisible()
+        ):
+            details.append("Show raw span to check the evidence. Choose Confirm review, then Apply or Cancel preview.")
+            return details, [("Return to raw evidence", self._show_raw_analysis)]
+        if self.history.draft is not None:
+            details.append("A separate preview is active. Apply or Cancel preview before starting another edit.")
+            return details, [("Return to preview", lambda: self._focus_review(0, self.buttons["apply"]))]
+        choices = [("Show paired review", self._show_paired_analysis)]
+        if not fit.observations:
+            details.append("No observations have been entered. Choose Add blow… and then Apply.")
+            choices.append(("Add blow…", self._add_analysis_blow))
+            if self.import_paired_action.isEnabled():
+                choices.append((self.import_paired_action.text(), self.import_paired_action.trigger))
+                choices.append((self.paired_template_action.text(), self.paired_template_action.trigger))
+        if fit.slope_m_per_s is None:
+            details.append(
+                "Mark a point on each receiver track and choose Use point, then Apply. Set Pair status… and "
+                "Distances…, then Toggle fit inclusion as needed. Apply after each change. Inspect the blow table "
+                "for pick, pairing, distance and inclusion details."
+            )
+        return details, choices
+
+    def import_picks_csv(self):
+        if self._active is None or not can_import_paired_csv(self.history):
+            raise ValueError("Open a fresh receiver pair before importing picks.")
+        name, _ = qw.QFileDialog.getOpenFileName(self.window, "Import paired picks", "", "CSV (*.csv)")
+        if not name:
+            return
+        revision = preview_paired_csv(name, self.catalog, self.history)
+        proposed = analyze(self.catalog, self.history.revisions[0].state, revision.state).reviewed
+        self.render_markers()
+        self.update_controls()
+        dialog = qw.QMessageBox(self.window)
+        dialog.setWindowTitle("Paired picks preview")
+        dialog.setTextFormat(qc.Qt.PlainText)
+        dialog.setText(f"{len(proposed.observations)} observations · {len(proposed.blow_ids)} eligible for the fit")
+        dialog.setInformativeText(
+            f"{proposed.diagnostic}\n\nChoose OK to keep this preview, then Apply in the workbench."
+        )
+        dialog.setDetailedText("\n".join(
+            f"{row.blow_id} · {row.status.replace('_', ' ')}"
+            + (f" · {row.reason}" if row.reason else "")
+            for row in proposed.observations
+        ))
+        dialog.setStandardButtons(qw.QMessageBox.Ok | qw.QMessageBox.Cancel)
+        keep_preview = dialog.exec_() == qw.QMessageBox.Ok
+        dialog.deleteLater()
+        if not keep_preview:
+            self.cancel()
+
+    def save_picks_template(self):
+        name, _ = qw.QFileDialog.getSaveFileName(self.window, "Save paired picks template", "picks.csv", "CSV (*.csv)")
+        if name:
+            write_paired_csv_template(name, self.catalog, self.history, session_path=self.session_path)
+            self.status.setText(f"Saved {Path(name).name}")
+
+    def _focus_review(self, index, control):
+        self.review_dock.show()
+        self.review_dock.raise_()
+        self.review_tabs.setCurrentIndex(index)
+        if index == self.rms_tab and self.rms_panel.isAncestorOf(control):
+            self.rms_panel.ensureWidgetVisible(control)
+        control.setFocus()
+
+    def _show_paired_analysis(self):
+        if self.result.reviewed.slope_m_per_s is not None:
+            self.fit_toggle.setChecked(True)
+        self._focus_review(0, self.table)
+
+    def _show_raw_analysis(self):
+        self.review_dock.show()
+        self.evidence_dock.show()
+        self.evidence_dock.raise_()
+        if self._raw_draft is not None and not self._raw_dirty:
+            self.buttons["apply"].setFocus()
+        else:
+            self.buttons["show_raw_span" if self._raw_dirty else "confirm_raw_review"].setFocus()
+
+    def _add_analysis_blow(self):
+        add = self.buttons["add"]
+        self._focus_review(0, add)
+        add.click()
+
+    def _recording_load_stamp(self):
+        if self._active is None:
+            return None
+        raw_fields = ()
+        if self._evidence_target is not None:
+            raw_fields = (
+                self._evidence_target, self._raw_dirty, self.evidence_status.currentData(),
+                self.evidence_start.text(), self.evidence_stop.text(), self.evidence_lower.text(),
+                self.evidence_upper.text(), self.evidence_intended.text(), self.evidence_reviewer.text(),
+            )
+        return (
+            id(self.history), self.history_stamp(), self.history.draft,
+            self.reason.text(), self.rms_form_stamp() if self.single_mode() else None, raw_fields,
+        )
+
+    def _cancel_recording_load(self, *, notify=False):
+        self._source_loader.cancel()
+        dialog, self._load_dialog = self._load_dialog, None
+        if dialog is not None:
+            dialog.hide()
+            dialog.deleteLater()
+            if notify:
+                self.status.setText("Recording load cancelled.")
+
+    def _read_recordings(self, paths, adopt):
+        if sum(path.stat().st_size for path in paths) <= BACKGROUND_SOURCE_BYTES:
+            adopt(tuple(load_source(path) for path in paths))
+            return
+        stamp = self._recording_load_stamp()
+        dialog = qw.QProgressDialog("Reading MiniSEED recordings…", "Cancel", 0, 0, self.window)
+        dialog.setWindowTitle("Open recordings")
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(lambda: self._cancel_recording_load(notify=True))
+        self._load_dialog = dialog
+        dialog.show()
+
+        def accept(sources):
+            self._cancel_recording_load()
+            if self._recording_load_stamp() != stamp:
+                self.status.setText("Review changed while recordings were loading. Open them again when ready.")
+                return
+            self.wrap(lambda: adopt(sources))()
+
+        def fail(error):
+            self._cancel_recording_load()
+            self.status.setText(f"Could not open the recordings. {error}")
+
+        self._source_loader.start(paths, accept, fail)
+
     def open_pair(self):
+        self._cancel_recording_load()
         if not self.confirm_switch():
             return
-        sources, receivers = [], []
+        paths = []
         for role in ROLES:
             name, _ = qw.QFileDialog.getOpenFileName(self.window, f"Open {role} MiniSEED", "", MINISEED_FILTER)
             if not name:
                 return
-            source = load_source(name)
+            paths.append(Path(name))
+        self._read_recordings(paths, self._open_loaded_pair)
+
+    def _open_loaded_pair(self, sources):
+        receivers = []
+        for role, source in zip(ROLES, sources, strict=True):
             ids = sorted({segment.channel for segment in source.segments})
             channel = ids[0]
             if len(ids) > 1:
@@ -785,23 +1058,28 @@ class Workbench(qc.QObject):
                 )
                 if not accepted:
                     return
-            sources.append(source)
+            if receivers and channel == receivers[0].channel:
+                raise ValueError("Choose distinct channel IDs for the two receiver tracks.")
             receivers.append(Receiver(role, channel, source.sha256))
+        catalog = SourceCatalog(sources)
         evidence, accepted = qw.QInputDialog.getMultiLineText(
             self.window, "Receiver timing", "Clock alignment evidence (optional)",
         )
         if not accepted:
             return
         state = ReviewState(blows=(), receivers=tuple(receivers), timing_evidence=evidence.strip())
-        self.set_session(SourceCatalog(tuple(sources)), ReviewHistory(state))
+        self.set_session(catalog, ReviewHistory(state))
 
     def open_single(self):
+        self._cancel_recording_load()
         if not self.confirm_switch():
             return
         name, _ = qw.QFileDialog.getOpenFileName(self.window, "Open single-channel MiniSEED", "", MINISEED_FILTER)
-        if not name:
-            return
-        source = load_source(name)
+        if name:
+            self._read_recordings((Path(name),), self._open_loaded_single)
+
+    def _open_loaded_single(self, sources):
+        source, = sources
         channels = sorted({segment.channel for segment in source.segments})
         channel = channels[0]
         if len(channels) > 1:
@@ -811,7 +1089,7 @@ class Workbench(qc.QObject):
             if not accepted:
                 return
         state = ReviewState.for_single_channel(source.sha256, channel)
-        self.set_session(SourceCatalog((source,)), ReviewHistory(state))
+        self.set_session(SourceCatalog(sources), ReviewHistory(state))
 
     def single_mode(self) -> bool:
         return self._active is not None and self.state().mode == "single-channel"
@@ -1013,6 +1291,7 @@ class Workbench(qc.QObject):
             self.status.setText(f"Applied revision {self.history.current.revision_id}{saved}")
 
     def open_review(self):
+        self._cancel_recording_load()
         from .session import SessionSourceError, load_session
 
         if not self.confirm_switch():
@@ -1392,6 +1671,9 @@ class Workbench(qc.QObject):
         return tuple(issues) or ("original",)
 
     def update_controls(self):
+        paired = self._active is not None and self.history.current.state.pinned_pair is not None
+        self.import_paired_action.setEnabled(paired and can_import_paired_csv(self.history))
+        self.paired_template_action.setEnabled(paired and self.history.draft is None)
         if self._active is None:
             for button in self.buttons.values():
                 button.setEnabled(False)

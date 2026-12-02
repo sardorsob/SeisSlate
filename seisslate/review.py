@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from math import isfinite
+from pathlib import PureWindowsPath
+from re import fullmatch
 from typing import Iterable, Literal
 from weakref import ReferenceType, ref as weakref
 
@@ -21,6 +23,7 @@ from .sources import SampleRef, SampleSpan, SourceCatalog
 ReviewMode = Literal["paired", "single-channel"]
 PairStatus = Literal["confirmed", "ambiguous", "unmatched"]
 _PAIR_STATUSES = ("confirmed", "ambiguous", "unmatched")
+PAIRED_CSV_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,46 @@ class Blow:
 
 
 @dataclass(frozen=True)
+class BlowRowRef:
+    blow_id: str
+    line: int
+
+    def __post_init__(self) -> None:
+        if type(self.blow_id) is not str or not self.blow_id.strip() or "\0" in self.blow_id:
+            raise ValueError("Paired CSV row needs a blow ID")
+        if type(self.line) is not int or self.line < 2:
+            raise ValueError("Invalid paired CSV physical line")
+
+
+@dataclass(frozen=True)
+class PairedImport:
+    basename: str
+    sha256: str
+    schema_version: int
+    timing_note: str
+    rows: tuple[BlowRowRef, ...]
+
+    def __post_init__(self) -> None:
+        if (type(self.basename) is not str or not self.basename.strip() or self.basename in (".", "..")
+                or any(char in self.basename for char in "/\\\0") or PureWindowsPath(self.basename).drive):
+            raise ValueError("Paired CSV provenance needs a basename")
+        if type(self.sha256) is not str or not fullmatch(r"[0-9a-f]{64}", self.sha256):
+            raise ValueError("Invalid paired CSV fingerprint")
+        if type(self.schema_version) is not int or self.schema_version != PAIRED_CSV_SCHEMA_VERSION:
+            raise ValueError("Unsupported paired CSV schema version")
+        if type(self.timing_note) is not str or "\0" in self.timing_note:
+            raise ValueError("Invalid paired CSV timing note")
+        rows = tuple(self.rows)
+        if not rows or any(not isinstance(row, BlowRowRef) for row in rows):
+            raise ValueError("Paired CSV provenance needs row references")
+        if len({row.blow_id for row in rows}) != len(rows):
+            raise ValueError("Paired CSV provenance blow IDs must be unique")
+        if any(current.line <= previous.line for previous, current in zip(rows, rows[1:])):
+            raise ValueError("Paired CSV physical lines must be unique and in order")
+        object.__setattr__(self, "rows", rows)
+
+
+@dataclass(frozen=True)
 class ReviewState:
     blows: tuple[Blow, ...]
     masks: tuple[SampleSpan, ...] = ()
@@ -82,6 +125,7 @@ class ReviewState:
     raw_evidence: tuple[RawEvidence, ...] = ()
     mode: ReviewMode = "paired"
     rms: RmsReview | None = None
+    paired_import: PairedImport | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "blows", tuple(self.blows))
@@ -92,7 +136,8 @@ class ReviewState:
         object.__setattr__(self, "interval_actions", tuple(self.interval_actions))
         object.__setattr__(self, "raw_evidence", tuple(self.raw_evidence))
         if self.mode == "single-channel":
-            if self.blows or self.receivers or self.timing_evidence or self.groups or self.pick_decisions or self.raw_evidence:
+            if (self.blows or self.receivers or self.timing_evidence or self.groups or self.pick_decisions
+                    or self.raw_evidence or self.paired_import is not None):
                 raise ValueError("A single-channel review cannot contain paired review records")
             if self.rms is None:
                 raise ValueError("A single-channel review needs an RMS payload")
@@ -160,6 +205,23 @@ class ReviewState:
     def receiver(self, role: Role) -> Receiver | None:
         _validate_role(role)
         return next((receiver for receiver in self.receivers if receiver.role == role), None)
+
+    @property
+    def pinned_pair(self) -> tuple[Receiver, Receiver] | None:
+        original, calibration = self.receiver("original"), self.receiver("calibration")
+        if original is None or calibration is None:
+            return None
+        if original.source_hash == calibration.source_hash:
+            return None
+        if not all(fullmatch(r"[0-9a-f]{64}", receiver.source_hash) for receiver in (original, calibration)):
+            return None
+        return original, calibration
+
+    @property
+    def pristine_pair(self) -> bool:
+        return self.pinned_pair is not None and self == ReviewState(
+            (), receivers=self.receivers, timing_evidence=self.timing_evidence,
+        )
 
     def is_masked(self, ref: SampleRef | None) -> bool:
         return ref is not None and any(
@@ -475,6 +537,23 @@ def _validate_transition(before: ReviewState, after: ReviewState) -> None:
             raise ValueError("A single-channel mask change requires a recorded interval action")
     if before.receivers != after.receivers or before.timing_evidence != after.timing_evidence:
         raise ValueError("A review edit cannot rewrite source or timing evidence")
+    if before.paired_import != after.paired_import:
+        record = after.paired_import
+        if before.paired_import is not None or record is None:
+            raise ValueError("A review edit cannot rewrite paired CSV provenance")
+        if not before.pristine_pair or replace(after, blows=(), paired_import=None) != before:
+            raise ValueError("Paired CSV import requires an untouched paired review")
+        if {row.blow_id for row in record.rows} != {blow.blow_id for blow in after.blows}:
+            raise ValueError("Paired CSV provenance must identify exactly the imported blows")
+        for blow in after.blows:
+            if blow.pair_status != "confirmed" and not blow.pair_reason.strip():
+                raise ValueError("Paired CSV rows without confirmed pairing need a reason")
+            if not blow.included and not blow.reason.strip():
+                raise ValueError("Paired CSV rows excluded from the fit need a reason")
+            for role in ROLES:
+                pick = getattr(blow, role)
+                if pick.reviewed_ref != pick.original_ref:
+                    raise ValueError("Paired CSV import must start with the original pick mapping")
     if len(after.groups) < len(before.groups):
         raise ValueError("A review edit cannot remove imported groups")
     for old_group, new_group in zip(before.groups, after.groups):
@@ -506,6 +585,10 @@ def _validate_transition(before: ReviewState, after: ReviewState) -> None:
 
 def _validate_applied_revision(before: ReviewState | None, revision: Revision) -> None:
     state = revision.state
+    if state.paired_import is not None and (
+        before is None or (before.paired_import is None and revision.revision_id != 1)
+    ):
+        raise ValueError("Paired CSV provenance must first appear in applied revision 1")
     if state.rms is not None:
         if before is None:
             initial_rms = RmsReview(
@@ -599,6 +682,13 @@ class ReviewHistory:
     def can_redo(self) -> bool:
         return self._cursor + 1 < len(self._revisions)
 
+    @property
+    def can_import_pair(self) -> bool:
+        return (
+            len(self._revisions) == 1 and self._next_revision_id == 1
+            and self._draft is None and self.current.state.pristine_pair
+        )
+
     def preview(self, state: ReviewState, reason: str) -> Revision:
         previous, current = self.current.state.rms, state.rms
         if (previous is not None and current is not None and current.disposition == "accepted"
@@ -613,6 +703,9 @@ class ReviewHistory:
         return self._preview(state, reason)
 
     def _preview(self, state: ReviewState, reason: str) -> Revision:
+        if (state.paired_import is not None and self.current.state.paired_import is None
+                and not self.can_import_pair):
+            raise ValueError("Paired CSV import requires an untouched paired review with no draft or redo")
         _validate_transition(self.current.state, state)
         if state.raw_evidence != self.current.state.raw_evidence:
             raise ValueError("Raw evidence can only be captured at Apply")

@@ -47,6 +47,14 @@ class RmsWorkbenchTest(TestCase):
                 self.assertFalse(wb.buttons["earlier"].isEnabled())
                 self.assertFalse(wb.buttons["import_groups"].isEnabled())
                 rms = wb.rms_panel
+                wb.window.resize(1024, 768)
+                QApplication.processEvents()
+                self.assertEqual((wb.window.width(), wb.window.height()), (1024, 768))
+                self.assertGreaterEqual(wb.viewer.width(), 350)
+                for widget in (rms.preview_button, wb.reason, wb.buttons["apply"], wb.buttons["cancel"], wb.status):
+                    self.assertTrue(widget.visibleRegion().contains(widget.rect()))
+                wb.window.resize(1440, 920)
+                QApplication.processEvents()
 
                 def press(button):
                     self.assertTrue(button.isEnabled(), button.text())

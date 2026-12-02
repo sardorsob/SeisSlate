@@ -97,7 +97,8 @@ class SessionTest(unittest.TestCase):
         decision = base + ("pick_decisions", 0)
         drop = object()
         for fields, invalid, message in (
-            (("schema_version",), 4, "Unsupported session schema version"),
+            (("schema_version",), 5, "Unsupported session schema version"),
+            (("schema_version",), 4, "fields"),
             (("schema_version",), True, "schema version"),
             (("mode",), drop, "fields"),
             (("mode",), "unknown-mode", "Unsupported session mode"),
