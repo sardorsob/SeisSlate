@@ -17,7 +17,7 @@ cd SeisSlate
 
 ### Windows
 
-Use the x64 build of Python 3.13. Run these commands from the SeisSlate folder. The install command adds the app and its desktop dependencies to a local virtual environment.
+For a standalone copy you can double-click in File Explorer, [build the portable Windows app](docs/pilot-validation.md#build-a-portable-windows-app). To run from the checkout, use x64 Python 3.13 and run these commands from the SeisSlate folder.
 
 ```powershell
 py -3.13 -m venv .venv

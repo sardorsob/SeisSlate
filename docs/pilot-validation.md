@@ -103,6 +103,32 @@ build/macos/venv/bin/python -m PyInstaller --noconfirm --workpath build/macos/wo
 
 Open `dist/SeisSlate.app` from Finder. The bundle includes the synthetic example and its expected source checksums. Try **Synthetic example**, confirm that the waveforms, table, and fit load, then save and reopen a review. Repeat after copying the app to a folder outside the checkout. Build and use this bundle locally. Downloadable distribution has a separate signing and verification process. [Apple distribution guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
+## Build a portable Windows app
+
+Use x64 Python 3.13 on Windows. From the SeisSlate checkout, run these commands in PowerShell.
+
+```powershell
+py -3.13 -m venv build\windows\venv
+$python = '.\build\windows\venv\Scripts\python.exe'
+& $python -c "import sysconfig; print(sysconfig.get_platform())"
+& $python -m pip install --only-binary=:all: -r tools/windows-build-requirements.txt
+& $python -m pip install --no-build-isolation --no-deps .
+& $python -m PyInstaller --noconfirm --workpath build/windows/work --distpath dist tools/windows_app.spec
+```
+
+The platform check should print `win-amd64`. Double-click `dist\SeisSlate\SeisSlate.exe` in File Explorer. You can move or zip the `SeisSlate` folder. Keep `_internal` beside the executable because it contains the app's libraries and example data. The portable build is unsigned. It runs without a separate Python installation.
+
+The **Windows desktop build** GitHub Actions workflow launches a relocated copy, checks that the window opens and closes, then runs Analyze on the packaged synthetic MiniSEED. To run the Analyze check on your build, write the report to a temporary file.
+
+```powershell
+$report = Join-Path $env:TEMP ('seisslate-analyze-' + [guid]::NewGuid() + '.json')
+$check = Start-Process .\dist\SeisSlate\SeisSlate.exe -ArgumentList "--smoke-analyze `"$report`"" -Wait -PassThru
+Get-Content -LiteralPath $report
+$check.ExitCode
+```
+
+Expect `"status": "passed"` and exit code `0`. For workstation acceptance, launch the app in File Explorer and follow [Analyze your own MiniSEED](#analyze-your-own-miniseed) with the two files in `fixtures/synthetic/`.
+
 ## Windows workstation
 
 Install the [desktop pilot](../README.md#install-the-desktop-pilot) from the checkout. Use x64 CPython 3.13. If the guest is Windows 11 Arm, select the x64 Python installer and check that the environment reports `win-amd64`. This exercises the packaged x64 dependencies through Windows emulation. Record VM results separately from results on the intended workstation. [Windows on Arm emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation) · [Pyrocko release wheels](https://pypi.org/project/pyrocko/2026.11.5/#files)
