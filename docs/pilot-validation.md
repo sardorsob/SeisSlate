@@ -7,7 +7,7 @@ Use the synthetic recordings first. Their [manifest](../fixtures/synthetic/expec
 1. Select **Synthetic example**. Confirm that the original receiver has a recording gap at B07 and that its calibration arrival is still visible. Confirm that the all-pair fit uses seven blows and the strict imported fit uses B01, B02, B03 and B08.
 2. Select B01 and **Original**, then use **+1 sample**. Cancel the preview and confirm that the applied lag stays at −40 ms. Repeat and select **Apply**. Check that the lag is −39 ms, the calibration pick and imported reference fits are unchanged, and the reviewed slope is approximately 507.67918 m/s.
 3. Double-click the original receiver's waveform, then drag across a short interval that covers the revised B01 arrival. Enter a reason, then select **Mask interval** and **Apply**. Check that the calibration pick remains, the lag becomes unavailable, and requested fit inclusion is retained. Mark the interval again, enter a reason, select **Restore interval**, and apply. Check that the lag returns. Enter a reason and use **Toggle fit inclusion** separately and check that its lag stays visible.
-4. Select **Save review…** and **Export CSV…**. Quit, launch a fresh process, and reopen the review. Compare the picks, masks, fit membership and coefficients with the prior export. Undo and redo the last edit. Check that a moved source with matching bytes can be relinked and that a different recording is rejected.
+4. Select **Save review…** and **Export picks CSV…**. Quit, launch a fresh process, and reopen the review. Compare the picks, masks, fit membership and coefficients with the prior export. Undo and redo the last edit. Check that a moved source with matching bytes can be relinked and that a different recording is rejected.
 
 ## Raw pick evidence
 
@@ -34,6 +34,14 @@ Use **Analyze…** after opening a recording. In a paired review it shows the ap
 
 Two receiver recordings supply waveforms and sample times. For a paired fit, also supply same-blow picks, source-to-receiver distances in metres, and which observations to include. A numerical slope and a field velocity interpretation have separate requirements.
 
+### Import existing marker text
+
+1. Open both MiniSEED recordings, then choose **Analyze… → Import marker text…**. Select the Original receiver's pick file and then the Calibration receiver's file. The importer accepts channel-bound Snuffler 0.2 or 0.3 point markers and text lists with one timestamp per line. It checks the file contents, so a `.txt` extension is fine. [Snuffler marker format](https://pyrocko.org/docs/current/formats/snuffler_markers.html)
+2. Check that times without an offset are UTC and that both files list the same strikes in the same order. The importer preserves the listed order and requires equal pick counts. It assigns labels such as `B01` and leaves every proposed pairing ambiguous. A blow ID is a label for one strike shared by its two receiver picks.
+3. Save the generated picks CSV and check the preview. Choose **Apply** to keep the arrivals. For each matching strike, set **Pair status…** to **confirmed**, enter both **Distances…** in metres and apply each change. In **Analyze…**, choose **Show paired review** to see the table and fit plot when eligible observations are available. To enter geometry in bulk, cancel the preview, fill out the generated CSV and import that CSV when ready.
+
+Keep the original marker text files and the generated CSV with the recordings. The conversion imports arrival times and checks trace IDs in Snuffler files. Phase labels, event links and uncertainty stay in the original text. The session records the generated CSV's fingerprint and row numbers. A pick that cannot be mapped to an exact waveform sample remains unresolved. Fix mismatched lists or unsupported rows in the original pick workflow before trying the import again.
+
 ### Import paired picks from a CSV
 
 1. Open two distinct MiniSEED 2 recordings and choose the two receiver channels. Start with a fresh paired review.
@@ -43,6 +51,13 @@ Two receiver recordings supply waveforms and sample times. For a paired fit, als
 5. Save the review. Reopening verifies the original waveform files. The saved import record includes the CSV filename, checksum, schema version and source row numbers. Undo returns a fresh paired review to its original empty state and Redo restores the import.
 
 The reviewed fit uses eligible imported observations after Apply. The synthetic example’s reference curves are specific to its original observations.
+
+### Save a review or export picks
+
+Choose **Apply** before saving or exporting a change you intend to keep.
+
+- **Save review…** makes a JSON session for **Open review…**. It stores receiver assignments, pick times and exact sample references, distances, pairing and inclusion decisions, masks, recorded pick evidence, and the undo and redo history. It records each source path, byte size and SHA-256 for verification. Keep the MiniSEED recordings with the session so SeisSlate can reload the waveform samples.
+- **Export picks CSV…** makes a spreadsheet for the applied revision. Each row records a blow ID, imported and reviewed UTC times in integer nanoseconds, source and sample references where resolved, both distances, the signed lag, fit inclusion and fit results. Results that cannot be calculated are blank. Use **Export evidence CSV…** for reviewer notes, onset bounds and the evidence replay status for each receiver.
 
 ## Single-channel RMS review
 

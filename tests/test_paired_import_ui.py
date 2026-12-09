@@ -13,6 +13,62 @@ HAS_DESKTOP = all(find_spec(name) for name in ("pyrocko", "PyQt5"))
 
 @skipUnless(HAS_DESKTOP, "Install SeisSlate with the desktop extra")
 class PairedImportWorkbenchTest(TestCase):
+    def test_marker_text_is_previewed_then_can_feed_the_fit(self):
+        from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+
+        from seisslate.ui import launch_workbench
+
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "original picks.txt"
+            calibration = root / "calibration picks.txt"
+            output = root / "review picks.csv"
+            original.write_text("# Snuffler\n2000-01-01 00:00:00.360\n2000-01-01 00:00:00.815\n", encoding="utf-8")
+            calibration.write_text(
+                "# Snuffler Markers File Version 0.3\n"
+                "2000-01-01 00:00:00.400 0 XX.CALB..EHZ\n2000-01-01 00:00:00.800 0 XX.CALB..EHZ\n",
+                encoding="utf-8",
+            )
+
+            def exercise(wb):
+                self.assertFalse(wb.import_marker_action.isEnabled())
+                with patch.object(QFileDialog, "getOpenFileName", side_effect=[
+                    (str(fixture / f"{role}.mseed"), "") for role in ("original", "calibration")
+                ]), patch.object(QInputDialog, "getMultiLineText", return_value=("", True)):
+                    wb.open_pair_action.trigger()
+                self.assertIn(wb.import_marker_action.text(), dict(wb.paired_analysis_actions()[1]))
+                with patch.object(QFileDialog, "getOpenFileName", side_effect=[
+                    (str(original), ""), (str(calibration), ""),
+                ]), patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")), patch.object(
+                    QMessageBox, "exec_", side_effect=[QMessageBox.Yes, QMessageBox.Ok]
+                ):
+                    wb.import_marker_action.trigger()
+                self.assertTrue(output.is_file(), wb.status.text())
+                self.assertEqual(wb.table.rowCount(), 0)
+                self.assertFalse(wb.import_marker_action.isEnabled())
+                wb.buttons["apply"].click()
+                self.assertEqual(wb.table.rowCount(), 2)
+                blow = wb.state().blows[0]
+                self.assertEqual((blow.blow_id, blow.pair_status), ("B01", "ambiguous"))
+                self.assertIsNone(blow.distance_original_m)
+                self.assertIsNotNone(blow.original.reviewed_ref)
+                self.assertIsNone(wb.result.reviewed.slope_m_per_s)
+                self.assertNotIn("Use point", " ".join(wb.paired_analysis_actions()[0]))
+
+                for blow_id, distances in (("B01", (13.1, 31.1)), ("B02", (26.85, 17.35))):
+                    wb.select_blow(blow_id, zoom=False)
+                    with patch.object(QInputDialog, "getItem", return_value=("confirmed", True)):
+                        wb.change_pairing()
+                    wb.buttons["apply"].click()
+                    with patch.object(QInputDialog, "getText", side_effect=[(str(value), True) for value in distances]):
+                        wb.change_geometry()
+                    wb.buttons["apply"].click()
+                self.assertAlmostEqual(wb.result.reviewed.slope_m_per_s, 500)
+                self.assertIsNone(wb.result.field_velocity_m_per_s)
+
+            launch_workbench(check=exercise)
+
     def test_import_preview_apply_cancel_and_save_through_workbench(self):
         from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 

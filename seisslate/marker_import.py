@@ -1,0 +1,238 @@
+"""Convert role-bound marker text to an unconfirmed paired evidence CSV."""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import shlex
+from dataclasses import dataclass
+from hashlib import sha256
+from math import isfinite
+from pathlib import Path
+from typing import IO
+
+from .paired_import import PAIRED_CSV_FIELDS, _check_receivers, can_import_paired_csv
+from .review import PAIRED_CSV_SCHEMA_VERSION, Receiver, ReviewHistory
+from .session import _atomic_write, _file_sha256, _same_file
+from .sources import SourceCatalog, utc_ns
+
+
+_NATIVE_HEADER = "# Snuffler Markers File Version"
+_PHASE_POINT_FIELDS = {"0.2": 11, "0.3": 12}
+_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,9})?(?P<offset>Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?"
+)
+
+
+class MarkerImportError(ValueError):
+    """Marker text or the selected paired review cannot be used for conversion."""
+
+
+@dataclass(frozen=True)
+class _MarkerFile:
+    path: Path
+    fingerprint: str
+    timestamps: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MarkerImportPlan:
+    """Validated marker snapshots tied to the current receiver assignments."""
+
+    original: _MarkerFile
+    calibration: _MarkerFile
+    receivers: tuple[Receiver, Receiver]
+
+    @property
+    def original_path(self) -> Path:
+        return self.original.path
+
+    @property
+    def calibration_path(self) -> Path:
+        return self.calibration.path
+
+    @property
+    def pair_count(self) -> int:
+        return len(self.original.timestamps)
+
+
+def _receiver_pair(catalog: SourceCatalog, history: ReviewHistory) -> tuple[Receiver, Receiver]:
+    if not can_import_paired_csv(history):
+        raise MarkerImportError("Marker conversion requires an untouched paired review with no draft or redo")
+    receivers = history.current.state.pinned_pair
+    assert receivers is not None
+    try:
+        _check_receivers(catalog, receivers)
+    except ValueError as error:
+        raise MarkerImportError(str(error)) from error
+    return receivers
+
+
+def _timestamp(text: str) -> tuple[str, int]:
+    match = _TIMESTAMP.fullmatch(text)
+    if match is None:
+        raise ValueError("Expected one ISO timestamp with up to nine fractional digits and an optional UTC offset")
+    timestamp = text.replace(" ", "T") + ("" if match["offset"] else "Z")
+    try:
+        return timestamp, utc_ns(timestamp)
+    except (ValueError, OverflowError) as error:
+        raise ValueError(f"Invalid timestamp: {error}") from error
+
+
+def _check_phase_metadata(fields: list[str]) -> None:
+    _, event_date, event_time, _, polarity, automatic, *uncertainty = fields
+    if (event_date, event_time) != ("None", "None"):
+        _timestamp(f"{event_date} {event_time}")
+    if polarity not in ("None", "-1", "0", "1") or automatic not in ("None", "False", "True"):
+        raise ValueError("Invalid Snuffler phase polarity or automatic flag")
+    if uncertainty and uncertainty[0] != "None":
+        try:
+            spread = float(uncertainty[0])
+        except ValueError as error:
+            raise ValueError("Invalid Snuffler phase uncertainty") from error
+        if not isfinite(spread) or spread < 0:
+            raise ValueError("Invalid Snuffler phase uncertainty")
+
+
+def _snuffler_point(text: str, version: str | None, channel: str) -> str:
+    if version is None:
+        raise ValueError("Expected one ISO timestamp or a native Snuffler file with a version header")
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escapedquotes = "\"'"
+    fields = list(lexer)
+    if fields[0] == "event:":
+        raise ValueError("Snuffler event markers cannot be used as point picks")
+    phase = fields[0] == "phase:"
+    point_fields = _PHASE_POINT_FIELDS[version] if phase else 4
+    if len(fields) == point_fields + 3:
+        raise ValueError("Snuffler interval markers cannot be used as point picks")
+    if len(fields) != point_fields:
+        marker_type = "phase" if phase else "point"
+        raise ValueError(f"Invalid Snuffler {marker_type} row for version {version}")
+    base = 1 if phase else 0
+    date, clock, kind, trace = fields[base:base + 4]
+    if re.fullmatch(r"[+-]?[0-9]+", kind) is None:
+        raise ValueError("Expected an integer Snuffler marker kind")
+    if trace != channel or any(character in trace for character in ",*?[]"):
+        raise ValueError(f"Expected exactly the assigned trace ID {channel}")
+    if phase:
+        _check_phase_metadata(fields[5:])
+    return f"{date} {clock}"
+
+
+def _read_markers(path: Path, receiver: Receiver) -> _MarkerFile:
+    source = f"{receiver.role.capitalize()} marker file {path.name}"
+    if not path.is_file():
+        raise MarkerImportError(f"{source}: choose an existing file")
+    contents = path.read_bytes()
+    try:
+        text = contents.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        line = len(re.findall(rb"\r\n|\r|\n", error.object[:error.start])) + 1
+        raise MarkerImportError(f"{source}, line {line}: expected UTF-8 marker text") from error
+
+    version = None
+    native = None
+    timestamps: list[str] = []
+    seen: set[int] = set()
+    for line, value in enumerate(io.StringIO(text, newline=None), start=1):
+        value = value.strip()
+        try:
+            if "\0" in value:
+                raise ValueError("Marker rows cannot contain null characters")
+            if value.startswith(_NATIVE_HEADER):
+                if version is not None or timestamps:
+                    raise ValueError("Place the Snuffler version header before the marker rows")
+                version = value.removeprefix(_NATIVE_HEADER).strip()
+                if version not in _PHASE_POINT_FIELDS:
+                    raise ValueError("Unsupported Snuffler marker version. Expected 0.2 or 0.3")
+            if not value or value.startswith("#"):
+                continue
+            native_row = len(value.split()) > 2 or value.startswith(("event:", "phase:"))
+            if native is not None and native != native_row:
+                raise ValueError("Use timestamp-only rows or native Snuffler point rows throughout one file")
+            native = native_row
+            candidate = _snuffler_point(value, version, receiver.channel) if native_row else value
+            timestamp, instant = _timestamp(candidate)
+            if instant in seen:
+                raise ValueError("Found a duplicate timestamp in this receiver's markers")
+            timestamps.append(timestamp)
+            seen.add(instant)
+        except ValueError as error:
+            raise MarkerImportError(f"{source}, line {line}: {error}") from error
+    if not timestamps:
+        raise MarkerImportError(f"{source}: no point markers found")
+    return _MarkerFile(path, sha256(contents).hexdigest(), tuple(timestamps))
+
+
+def prepare_marker_import(
+    original_path: Path | str, calibration_path: Path | str, catalog: SourceCatalog, history: ReviewHistory,
+) -> MarkerImportPlan:
+    """Read two distinct inputs and pair their point picks provisionally by row order."""
+    receivers = _receiver_pair(catalog, history)
+    original_path, calibration_path = Path(original_path).absolute(), Path(calibration_path).absolute()
+    if original_path.resolve() == calibration_path.resolve() or _same_file(original_path, calibration_path):
+        raise MarkerImportError("Choose distinct marker files for the original and calibration receivers")
+    original = _read_markers(original_path, receivers[0])
+    calibration = _read_markers(calibration_path, receivers[1])
+    if len(original.timestamps) != len(calibration.timestamps):
+        raise MarkerImportError(
+            "Both files must contain the same number of point markers "
+            f"(original: {len(original.timestamps)}, calibration: {len(calibration.timestamps)})"
+        )
+    return MarkerImportPlan(original, calibration, receivers)
+
+
+def _check_marker_paths(destination: Path, plan: MarkerImportPlan) -> None:
+    resolved = destination.resolve()
+    markers = (plan.original, plan.calibration)
+    for marker in markers:
+        if resolved == marker.path.resolve() or _same_file(destination, marker.path):
+            raise MarkerImportError("Choose a CSV destination outside the marker inputs")
+        if not marker.path.is_file() or _file_sha256(marker.path) != marker.fingerprint:
+            raise MarkerImportError(f"Marker file {marker.path.name} changed after validation. Open it again")
+    if _same_file(plan.original_path, plan.calibration_path):
+        raise MarkerImportError("Choose distinct marker files for the original and calibration receivers")
+    if destination.is_file() and _file_sha256(destination) in {marker.fingerprint for marker in markers}:
+        raise MarkerImportError("Choose a CSV destination outside the marker inputs")
+
+
+def write_marker_import_csv(
+    plan: MarkerImportPlan, destination: Path | str, catalog: SourceCatalog, history: ReviewHistory,
+    *, session_path: Path | str | None = None,
+) -> Path:
+    """Write a real paired CSV, leaving geometry and pairing decisions to review."""
+    if _receiver_pair(catalog, history) != plan.receivers:
+        raise MarkerImportError("The receiver assignments changed after marker validation. Open the files again")
+    destination = Path(destination)
+    _check_marker_paths(destination, plan)
+    common = {
+        "schema_version": str(PAIRED_CSV_SCHEMA_VERSION),
+        "pair_status": "ambiguous",
+        "pair_reason": "Proposed by marker row order. Confirm the same strike for both receivers.",
+        "requested_included": "true",
+        "timing_note": "Marker timestamps without an explicit offset are interpreted as UTC.",
+    }
+    for receiver in plan.receivers:
+        common[f"{receiver.role}_trace_id"] = receiver.channel
+        common[f"{receiver.role}_sha256"] = receiver.source_hash
+
+    def write(file: IO[str]) -> None:
+        writer = csv.DictWriter(file, fieldnames=PAIRED_CSV_FIELDS)
+        writer.writeheader()
+        for index, (original, calibration) in enumerate(
+            zip(plan.original.timestamps, plan.calibration.timestamps, strict=True), start=1,
+        ):
+            writer.writerow(common | {
+                "blow_id": f"B{index:02d}",
+                "original_pick_utc": original,
+                "calibration_pick_utc": calibration,
+            })
+        _check_marker_paths(destination, plan)
+
+    _atomic_write(destination, catalog, history, write, session_path=session_path)
+    return destination

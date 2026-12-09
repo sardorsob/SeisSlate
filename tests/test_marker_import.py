@@ -1,0 +1,195 @@
+import codecs
+import csv
+import os
+import shutil
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from seisslate import paired_import
+from seisslate.analysis import analyze
+from seisslate.example import load_example
+from seisslate.marker_import import MarkerImportError, MarkerImportPlan, prepare_marker_import, write_marker_import_csv
+from seisslate.review import ReviewHistory
+from seisslate.session import save_session
+
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
+ORIGINAL_TIME = "2000-01-01 00:00:00.360"
+CALIBRATION_TIME = "2000-01-01 00:00:00.400"
+
+
+class MarkerImportTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        shutil.copytree(FIXTURE, self.folder / "recordings")
+        self.catalog, example = load_example(self.folder / "recordings")
+        self.history = ReviewHistory(replace(example.current.state, blows=()))
+        self.original, self.calibration = self.history.current.state.receivers
+        self.original_path = self.folder / "original.txt"
+        self.calibration_path = self.folder / "calibration.txt"
+        self.output = self.folder / "paired é.csv"
+        self.original_path.write_text(ORIGINAL_TIME + "\n", encoding="utf-8")
+        self.calibration_path.write_text(CALIBRATION_TIME + "\n", encoding="utf-8")
+
+    def prepare(self) -> MarkerImportPlan:
+        return prepare_marker_import(self.original_path, self.calibration_path, self.catalog, self.history)
+
+    def read_export(self) -> list[dict[str, str]]:
+        plan = self.prepare()
+        self.assertEqual(write_marker_import_csv(plan, self.output, self.catalog, self.history), self.output)
+        with self.output.open(encoding="utf-8", newline="") as file:
+            reader = csv.DictReader(file)
+            self.assertEqual(reader.fieldnames, list(paired_import.PAIRED_CSV_FIELDS))
+            return list(reader)
+
+    def test_timestamp_lists_create_role_pinned_unconfirmed_exact_nanos(self) -> None:
+        self.original_path.write_bytes(
+            codecs.BOM_UTF8
+            + b"# Snuffler\r\n2000-01-01 00:00:00.815\r\n\r\n2000-01-01 00:00:00.360000001\r\n"
+        )
+        self.calibration_path.write_text(
+            "# Snuffler Markers File Version 0.3\n"
+            "1999-12-31T16:00:00.800-08:00\n2000-01-01T00:00:00.400Z\n",
+            encoding="utf-8",
+        )
+        rows = self.read_export()
+        self.assertEqual([row["blow_id"] for row in rows], ["B01", "B02"])
+        for row in rows:
+            self.assertEqual(row["original_trace_id"], self.original.channel)
+            self.assertEqual(row["original_sha256"], self.original.source_hash)
+            self.assertEqual(row["calibration_trace_id"], self.calibration.channel)
+            self.assertEqual(row["calibration_sha256"], self.calibration.source_hash)
+            self.assertEqual(row["pair_status"], "ambiguous")
+            self.assertIn("row order", row["pair_reason"].lower())
+            self.assertEqual(row["distance_original_m"], "")
+            self.assertEqual(row["distance_calibration_m"], "")
+            self.assertEqual(row["requested_included"], "true")
+        self.assertIsNone(self.history.draft)
+
+        draft = paired_import.preview_paired_csv(self.output, self.catalog, self.history)
+        first, second = draft.state.blows
+        self.assertEqual(first.original.original_ref.sample_index, 815)
+        self.assertEqual(first.calibration.original_ref.sample_index, 800)
+        self.assertEqual(second.original.imported_ns, 946684800360000001)
+        self.assertIsNone(second.original.original_ref)
+        result = analyze(self.catalog, self.history.current.state, draft.state)
+        self.assertEqual(result.reviewed.blow_ids, ())
+
+    def test_native_plain_and_phase_points_from_each_supported_version(self) -> None:
+        for version, tail in (
+            ("0.2", "None None None 'Hammer strike' -1 False"),
+            ("0.3", "None None None 'Hammer strike' 1 False 0.00005"),
+        ):
+            with self.subTest(version=version):
+                self.original_path.write_text(
+                    f"# Snuffler Markers File Version {version}\n{ORIGINAL_TIME} 0 {self.original.channel}\n",
+                    encoding="utf-8",
+                )
+                self.calibration_path.write_text(
+                    f"# Snuffler Markers File Version {version}\n"
+                    f"phase: {CALIBRATION_TIME} 1 {self.calibration.channel} {tail}\n",
+                    encoding="utf-8",
+                )
+                row, = self.read_export()
+                self.assertEqual(row["original_pick_utc"], "2000-01-01T00:00:00.360Z")
+                self.assertEqual(row["calibration_pick_utc"], "2000-01-01T00:00:00.400Z")
+
+    def test_native_unsupported_and_malformed_rows_report_the_input_line(self) -> None:
+        trace = self.original.channel
+        for row, issue in (
+            (f"{ORIGINAL_TIME} 2000-01-01 00:00:00.390 0.03 0 {trace}", "interval"),
+            (f"phase: {ORIGINAL_TIME} 2000-01-01 00:00:00.390 0.03 0 {trace} None None None P None False None",
+             "interval"),
+            (f"event: {ORIGINAL_TIME} 0 12345 0 0 0 0 None test None", "event"),
+            (f"{ORIGINAL_TIME} 0 {self.calibration.channel}", "trace"),
+            (f"{ORIGINAL_TIME} 0 {trace},{self.calibration.channel}", "trace"),
+            (f"{ORIGINAL_TIME} 0 None", "trace"),
+            (f"{ORIGINAL_TIME} 0 XX.*..EHZ", "trace"),
+            (f"phase: {ORIGINAL_TIME} 0 {trace} None None None P None False", "phase"),
+            (f"phase: {ORIGINAL_TIME} 0 {trace} None None None P None False bogus", "uncertainty"),
+            (f"{ORIGINAL_TIME} bogus {trace}", "kind"),
+        ):
+            with self.subTest(issue=issue, row=row):
+                self.original_path.write_text(f"# Snuffler Markers File Version 0.3\n\n{row}\n", encoding="utf-8")
+                with self.assertRaisesRegex(MarkerImportError, rf"original\.txt.*[Ll]ine 3.*{issue}"):
+                    self.prepare()
+        self.assertFalse(self.output.exists())
+        self.assertIsNone(self.history.draft)
+
+    def test_bad_timestamp_duplicate_and_encoding_report_line(self) -> None:
+        for tail, issue in (
+            (b"2000-02-30 00:00:00.900", "timestamp"),
+            (b"2000-01-01 00:00:00.390+03:99", "timestamp"),
+            (b"1999-12-31T16:00:00.360-08:00", "duplicate"),
+            (b"\x80", "UTF-8"),
+        ):
+            with self.subTest(issue=issue):
+                self.original_path.write_bytes(codecs.BOM_UTF8 + ORIGINAL_TIME.encode("utf-8") + b"\r\n\r\n" + tail)
+                with self.assertRaisesRegex(MarkerImportError, rf"original\.txt.*[Ll]ine 3.*{issue}"):
+                    self.prepare()
+
+    def test_incomplete_lists_leave_existing_csv_and_history_intact(self) -> None:
+        self.output.write_bytes(b"prior export")
+        self.calibration_path.write_text(CALIBRATION_TIME + "\n2000-01-01 00:00:00.800\n", encoding="utf-8")
+        with self.assertRaisesRegex(MarkerImportError, "same number"):
+            self.prepare()
+        self.calibration_path.write_text("# Snuffler\n", encoding="utf-8")
+        with self.assertRaisesRegex(MarkerImportError, "calibration.txt.*no point markers"):
+            self.prepare()
+        self.assertEqual(self.output.read_bytes(), b"prior export")
+        self.assertIsNone(self.history.draft)
+
+    def test_unsupported_versions_and_headerless_native_rows_fail(self) -> None:
+        for header, message in (
+            ("# Snuffler Markers File Version 0.4\n", "[Ll]ine 1.*version"),
+            ("", "[Ll]ine 1.*header"),
+        ):
+            with self.subTest(header=header):
+                self.original_path.write_text(
+                    f"{header}{ORIGINAL_TIME} 0 {self.original.channel}\n", encoding="utf-8"
+                )
+                with self.assertRaisesRegex(MarkerImportError, message):
+                    self.prepare()
+
+    def test_source_alias_and_changed_source_are_detected(self) -> None:
+        alias = self.folder / "source-alias.txt"
+        os.link(self.original_path, alias)
+        with self.assertRaisesRegex(MarkerImportError, "distinct"):
+            prepare_marker_import(self.original_path, alias, self.catalog, self.history)
+        plan = self.prepare()
+        self.original_path.write_text("2000-01-01 00:00:00.370\n", encoding="utf-8")
+        with self.assertRaisesRegex(MarkerImportError, "original.txt.*changed"):
+            write_marker_import_csv(plan, self.output, self.catalog, self.history)
+        self.assertFalse(self.output.exists())
+
+    def test_writing_cannot_replace_marker_sources_session_or_recording(self) -> None:
+        plan = self.prepare()
+        marker_alias = self.folder / "marker-alias.csv"
+        os.link(self.original_path, marker_alias)
+        marker_copy = self.folder / "marker-copy.csv"
+        shutil.copyfile(self.original_path, marker_copy)
+        session_path = self.folder / "review.json"
+        save_session(session_path, self.catalog, self.history)
+        recording_path = self.catalog.sources[0].path
+        for path in (self.original_path, marker_alias, marker_copy, session_path, recording_path):
+            with self.subTest(path=path.name):
+                before = path.read_bytes()
+                with self.assertRaises(ValueError):
+                    write_marker_import_csv(plan, path, self.catalog, self.history, session_path=session_path)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_export_rechecks_review_eligibility_and_role_pins(self) -> None:
+        plan = self.prepare()
+        original = replace(self.calibration, role="original")
+        calibration = replace(self.original, role="calibration")
+        changed = ReviewHistory(replace(self.history.current.state, receivers=(original, calibration)))
+        with self.assertRaisesRegex(MarkerImportError, "receiver.*changed"):
+            write_marker_import_csv(plan, self.output, self.catalog, changed)
+        self.history.preview(self.history.current.state, "Other draft")
+        with self.assertRaisesRegex(MarkerImportError, "untouched paired review"):
+            write_marker_import_csv(plan, self.output, self.catalog, self.history)
+        self.assertFalse(self.output.exists())
