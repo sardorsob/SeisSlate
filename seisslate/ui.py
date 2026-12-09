@@ -958,7 +958,7 @@ class Workbench(qc.QObject):
                 return
             paths.append(name)
         original, calibration = paths
-        plan = prepare_marker_import(original, calibration, self.catalog, self.history)
+        plan = prepare_marker_import(original, calibration, self.catalog, self.history, allow_clip_window=True)
         dialog = qw.QMessageBox(self.window)
         dialog.setWindowTitle("Review marker pairing")
         dialog.setTextFormat(qc.Qt.PlainText)
@@ -966,8 +966,15 @@ class Workbench(qc.QObject):
             f"Original ({self.receivers['original'].channel}): {Path(original).name}\n"
             f"Calibration ({self.receivers['calibration'].channel}): {Path(calibration).name}"
         )
+        count_summary = f"The files contain {plan.pair_count} pick(s) per receiver."
+        if any(plan.excluded_outside_window):
+            orig_excluded, cal_excluded = plan.excluded_outside_window
+            count_summary = (
+                f"The shared recording window contains {plan.pair_count} pick(s) per receiver. "
+                f"The proposed CSV omits {orig_excluded} Original and {cal_excluded} Calibration picks outside this window."
+            )
         dialog.setInformativeText(
-            f"The files contain {plan.pair_count} pick(s) per receiver. Continue if they list the same strikes "
+            f"{count_summary} Continue if the retained picks list the same strikes "
             "in the same order and times without an offset are UTC. Each pairing stays ambiguous "
             "until you confirm it, and distances are left blank. Save the generated picks CSV to continue."
         )
@@ -993,7 +1000,10 @@ class Workbench(qc.QObject):
         dialog.setText(f"{len(proposed.observations)} observations · {len(proposed.blow_ids)} eligible for the fit")
         detail = proposed.diagnostic
         if from_markers:
-            detail += "\nConfirm each same-strike pair and enter both distances before fitting."
+            detail += (
+                "\nResolve any picks between samples, confirm each same-strike pair, "
+                "and enter both distances before fitting."
+            )
         dialog.setInformativeText(f"{detail}\n\nChoose OK to keep this preview, then Apply in the workbench.")
         dialog.setDetailedText("\n".join(
             f"{row.blow_id} · {row.status.replace('_', ' ')}"
@@ -1023,8 +1033,15 @@ class Workbench(qc.QObject):
         control.setFocus()
 
     def _show_paired_analysis(self):
-        if self.result.reviewed.slope_m_per_s is not None:
-            self.fit_toggle.setChecked(True)
+        self.window.tabs.setCurrentWidget(self.window.pile_viewer)
+        start, stop = self.viewer.get_time_range()
+        if any(start <= segment.end_ns / NS_PER_SECOND and stop >= segment.start_ns / NS_PER_SECOND
+               for segment in self.segments):
+            self._ensure_waveform_samples(start, stop)
+        else:
+            self.overview()
+        self._remember_fit_plot_choice()
+        self.fit_toggle.setChecked(True)
         self._focus_review(0, self.table)
 
     def _show_raw_analysis(self):
@@ -1411,8 +1428,23 @@ class Workbench(qc.QObject):
         start = min(segment.start_ns for segment in self.segments) / NS_PER_SECOND
         stop = max(segment.end_ns for segment in self.segments) / NS_PER_SECOND
         pad = max((stop - start) * 0.02, 0.001)
+        if not self.single_mode():
+            self._ensure_waveform_samples(start - pad, stop + pad)
         self.viewer.set_time_range(start - pad, stop + pad)
         self.viewer.update()
+
+    def _ensure_waveform_samples(self, start, stop):
+        samples = (stop - start) * max(segment.sampling_rate_hz for segment in self.segments)
+        if samples <= self.viewer.visible_length:
+            return
+        # Snuffler omits fine-rate waveforms in wide views when its display limit is too low.
+        options = sorted(self.viewer.menuitems_visible_length, key=lambda option: option[1])
+        action = next((action for action, limit in options if samples <= limit), options[-1][0])
+        if not action.isChecked():
+            action.trigger()
+            self.viewer.update()
+        if samples > options[-1][1]:
+            self.status.setText("Zoom in if the overview shows coverage boxes without waveforms.")
 
     def state(self):
         return self.history.current.state
@@ -1474,6 +1506,7 @@ class Workbench(qc.QObject):
     def draw_results(self):
         axes = self.axes
         axes.clear()
+        axes.set_axis_on()
         axes.set_xlabel("Arrival time difference (ms) · Original − Calibration")
         axes.set_ylabel("Distance difference (m)")
         axes.spines[["top", "right"]].set_visible(False)
@@ -1507,6 +1540,9 @@ class Workbench(qc.QObject):
                                  linewidths=2, s=110, zorder=6)
             if axes.lines:
                 axes.legend(loc="best", frameon=False, fontsize=9)
+            elif not rows:
+                axes.set_axis_off()
+                axes.text(0.5, 0.5, "Numerical fit unavailable", ha="center", va="center", transform=axes.transAxes)
         self.canvas.draw_idle()
 
     def fill_rows(self):

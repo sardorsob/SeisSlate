@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
@@ -44,6 +44,7 @@ class MarkerImportPlan:
     original: _MarkerFile
     calibration: _MarkerFile
     receivers: tuple[Receiver, Receiver]
+    excluded_outside_window: tuple[int, int] = (0, 0)
 
     @property
     def original_path(self) -> Path:
@@ -171,20 +172,53 @@ def _read_markers(path: Path, receiver: Receiver) -> _MarkerFile:
 
 def prepare_marker_import(
     original_path: Path | str, calibration_path: Path | str, catalog: SourceCatalog, history: ReviewHistory,
+    *, allow_clip_window: bool = False,
 ) -> MarkerImportPlan:
-    """Read two distinct inputs and pair their point picks provisionally by row order."""
+    """Read two inputs and pair by row order, optionally proposing a clipped subset for unequal lists."""
     receivers = _receiver_pair(catalog, history)
     original_path, calibration_path = Path(original_path).absolute(), Path(calibration_path).absolute()
     if original_path.resolve() == calibration_path.resolve() or _same_file(original_path, calibration_path):
         raise MarkerImportError("Choose distinct marker files for the original and calibration receivers")
     original = _read_markers(original_path, receivers[0])
     calibration = _read_markers(calibration_path, receivers[1])
-    if len(original.timestamps) != len(calibration.timestamps):
+    counts = len(original.timestamps), len(calibration.timestamps)
+    if counts[0] == counts[1]:
+        return MarkerImportPlan(original, calibration, receivers)
+    if not allow_clip_window:
         raise MarkerImportError(
-            "Both files must contain the same number of point markers "
-            f"(original: {len(original.timestamps)}, calibration: {len(calibration.timestamps)})"
+            f"Both files must contain the same number of point markers (original: {counts[0]}, calibration: {counts[1]})"
         )
-    return MarkerImportPlan(original, calibration, receivers)
+    return _prepare_clipped_import(original, calibration, catalog, receivers)
+
+
+def _prepare_clipped_import(
+    original: _MarkerFile, calibration: _MarkerFile, catalog: SourceCatalog, receivers: tuple[Receiver, Receiver],
+) -> MarkerImportPlan:
+    bounds = []
+    for receiver in receivers:
+        segments = [
+            segment for segment in catalog.segments
+            if (segment.source_hash, segment.channel) == (receiver.source_hash, receiver.channel)
+        ]
+        bounds.append((min(segment.start_ns for segment in segments), max(segment.end_ns for segment in segments)))
+    start = max(first for first, _ in bounds)
+    end = min(last for _, last in bounds)
+    if start > end:
+        raise MarkerImportError("The recordings have no shared time window for aligning the unequal marker lists")
+
+    # Keep internal gaps visible as unresolved picks. This step only omits rows outside the shared bounds.
+    original_times = tuple(stamp for stamp in original.timestamps if start <= utc_ns(stamp) <= end)
+    calibration_times = tuple(stamp for stamp in calibration.timestamps if start <= utc_ns(stamp) <= end)
+    if not original_times or len(original_times) != len(calibration_times):
+        raise MarkerImportError(
+            "The shared recording window needs the same nonzero number of point markers per receiver "
+            f"(original: {len(original_times)}, calibration: {len(calibration_times)})"
+        )
+    excluded = len(original.timestamps) - len(original_times), len(calibration.timestamps) - len(calibration_times)
+    return MarkerImportPlan(
+        replace(original, timestamps=original_times), replace(calibration, timestamps=calibration_times),
+        receivers, excluded,
+    )
 
 
 def _check_marker_paths(destination: Path, plan: MarkerImportPlan) -> None:

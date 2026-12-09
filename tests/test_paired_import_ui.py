@@ -13,6 +13,75 @@ HAS_DESKTOP = all(find_spec(name) for name in ("pyrocko", "PyQt5"))
 
 @skipUnless(HAS_DESKTOP, "Install SeisSlate with the desktop extra")
 class PairedImportWorkbenchTest(TestCase):
+    def test_import_full_marker_lists_into_a_recording_clip(self):
+        from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+
+        from seisslate.ui import launch_workbench
+
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "original.txt"
+            calibration = root / "calibration.txt"
+            output = root / "review.csv"
+            original_bytes = (
+                b"1999-12-31T23:59:59.999999999Z\n2000-01-01T00:00:00.360000001Z\n"
+                b"2000-01-01T00:00:02.165Z\n2000-01-01T00:00:00Z\n2000-01-01T00:00:02.999Z\n"
+            )
+            calibration_bytes = (
+                b"2000-01-01T00:00:00.400Z\n2000-01-01T00:00:02.145Z\n"
+                b"2000-01-01T00:00:00Z\n2000-01-01T00:00:02.999Z\n"
+                b"2000-01-01T00:00:02.999000001Z\n2000-01-01T00:00:03Z\n"
+            )
+            original.write_bytes(original_bytes)
+            calibration.write_bytes(calibration_bytes)
+
+            def exercise(wb):
+                with patch.object(QFileDialog, "getOpenFileName", side_effect=[
+                    (str(fixture / f"{role}.mseed"), "") for role in ("original", "calibration")
+                ]), patch.object(QInputDialog, "getMultiLineText", return_value=("", True)):
+                    wb.open_pair_action.trigger()
+
+                def import_once(accept):
+                    def review_dialog(dialog):
+                        if dialog.standardButtons() & QMessageBox.Yes:
+                            preview = dialog.informativeText()
+                            self.assertIn("4 pick(s) per receiver", preview)
+                            self.assertIn("1 Original and 2 Calibration", preview)
+                            self.assertEqual(dialog.standardButton(dialog.defaultButton()), QMessageBox.Cancel)
+                            return QMessageBox.Yes if accept else QMessageBox.Cancel
+                        self.assertEqual(len(wb.managed_markers), 8)
+                        self.assertEqual(wb.table.rowCount(), 0)
+                        return QMessageBox.Ok
+
+                    with patch.object(QFileDialog, "getOpenFileName", side_effect=[
+                        (str(original), ""), (str(calibration), ""),
+                    ]), patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")), patch.object(
+                        QMessageBox, "exec_", new=review_dialog
+                    ):
+                        wb.import_marker_action.trigger()
+
+                import_once(accept=False)
+                self.assertFalse(output.exists())
+                self.assertIsNone(wb.history.draft)
+                import_once(accept=True)
+                self.assertTrue(output.is_file(), wb.status.text())
+                wb.buttons["apply"].click()
+                first, second, at_start, at_end = wb.state().blows
+                self.assertEqual(first.original.imported_ns, 946684800360000001)
+                self.assertIsNone(first.original.reviewed_ref)
+                self.assertIsNone(second.original.reviewed_ref)
+                self.assertEqual(first.pair_status, "ambiguous")
+                self.assertIsNone(first.distance_original_m)
+                self.assertEqual(at_start.original.imported_ns, 946684800000000000)
+                self.assertEqual(at_end.original.imported_ns, 946684802999000000)
+                self.assertEqual(len(wb.managed_markers), 8)
+                self.assertIsNone(wb.result.reviewed.slope_m_per_s)
+
+            launch_workbench(check=exercise)
+            self.assertEqual(original.read_bytes(), original_bytes)
+            self.assertEqual(calibration.read_bytes(), calibration_bytes)
+
     def test_marker_text_is_previewed_then_can_feed_the_fit(self):
         from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 

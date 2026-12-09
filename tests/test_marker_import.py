@@ -137,6 +137,10 @@ class MarkerImportTest(unittest.TestCase):
         self.calibration_path.write_text(CALIBRATION_TIME + "\n2000-01-01 00:00:00.800\n", encoding="utf-8")
         with self.assertRaisesRegex(MarkerImportError, "same number"):
             self.prepare()
+        with self.assertRaisesRegex(MarkerImportError, "shared recording window.*original: 1, calibration: 2"):
+            prepare_marker_import(
+                self.original_path, self.calibration_path, self.catalog, self.history, allow_clip_window=True,
+            )
         self.calibration_path.write_text("# Snuffler\n", encoding="utf-8")
         with self.assertRaisesRegex(MarkerImportError, "calibration.txt.*no point markers"):
             self.prepare()
