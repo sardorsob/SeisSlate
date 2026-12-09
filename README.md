@@ -51,7 +51,7 @@ The example also includes a missing arrival at a recording gap. Use the full wal
 
 ## Choose a review workflow
 
-After opening your own recording, choose **Analyze…** to check what is ready and find the next action. For a fresh paired review, you can enter observations in the workbench or prepare them in the CSV template. [Analyze and import paired picks](docs/pilot-validation.md#analyze-your-own-miniseed)
+After opening your own recording, choose **Analyze…** to check what is ready and find the next action. In a fresh paired review, import existing Snuffler picks or timestamp lists with **Import marker text…**, import a paired picks CSV, or enter picks manually. [Analyze and import paired picks](docs/pilot-validation.md#analyze-your-own-miniseed)
 
 | To do this | Where to start |
 | --- | --- |
@@ -66,8 +66,8 @@ The separate Ellsworth Glacier worksheet lets you mark the visible start and end
 
 ## Save and share a review
 
-- Use **Save review…** to write the applied edits and history to a JSON session. Keep the referenced MiniSEED files with it. If a file moves, **Open review…** can relink it to a copy whose bytes match the original.
-- Use **Export CSV…** for the paired review and fit. The **File** menu also has **Export evidence CSV…** for pick evidence and **Export RMS review CSV…** for single-channel results.
+- Use **Save review…** to save a reopenable JSON session with the applied picks, decisions, masks, and edit history. Keep the referenced MiniSEED recordings alongside it. If a file moves, **Open review…** can relink it to a copy whose bytes match the original.
+- After **Apply**, use **Export picks CSV…** for a spreadsheet of picks, lags, distances, fit inclusion and fit results. The **File** menu also has **Export evidence CSV…** for pick evidence and **Export RMS review CSV…** for single-channel results.
 - For a collaborator who needs to verify the session and its source files, create a handoff manifest. [Portable review guide](docs/pilot-validation.md#relocate-a-review)
 
 ## Run the fixture checks

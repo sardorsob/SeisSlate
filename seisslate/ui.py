@@ -150,13 +150,15 @@ class Workbench(qc.QObject):
             ("open_session_action", "Open review…", self.open_review),
             ("example_action", "Synthetic example", self.open_example),
             ("save_action", "Save review…", self.save_review),
-            ("export_action", "Export CSV…", self.export_review),
+            ("export_action", "Export picks CSV…", self.export_review),
         ):
             if name == "save_action":
                 toolbar.addSeparator()
             action = toolbar.addAction(label)
             action.triggered.connect(self.wrap(method))
             setattr(self, name, action)
+        self.save_action.setToolTip("Save a JSON review with applied edits and history. Open it later in SeisSlate.")
+        self.export_action.setToolTip("Export the applied picks and fit results as a spreadsheet CSV.")
         file_menu.addSeparator()
         file_menu.addAction(self.analyze_action)
         self.export_evidence_action = file_menu.addAction("Export evidence CSV…")
@@ -167,6 +169,8 @@ class Workbench(qc.QObject):
         file_menu.addAction(self.open_single_action)
         self.import_paired_action = file_menu.addAction("Import picks CSV…")
         self.import_paired_action.triggered.connect(self.wrap(self.import_picks_csv))
+        self.import_marker_action = file_menu.addAction("Import marker text…")
+        self.import_marker_action.triggered.connect(self.wrap(self.import_marker_text))
         self.paired_template_action = file_menu.addAction("Save picks template…")
         self.paired_template_action.triggered.connect(self.wrap(self.save_picks_template))
         self.open_pair_action.setShortcut(qg.QKeySequence.Open)
@@ -912,16 +916,22 @@ class Workbench(qc.QObject):
             return details, [("Return to preview", lambda: self._focus_review(0, self.buttons["apply"]))]
         choices = [("Show paired review", self._show_paired_analysis)]
         if not fit.observations:
-            details.append("No observations have been entered. Choose Add blow… and then Apply.")
+            details.append(
+                "No observations have been entered. Import existing picks, or choose Add blow… to label "
+                "one strike and pick its two arrivals. Apply to keep your changes."
+            )
             choices.append(("Add blow…", self._add_analysis_blow))
             if self.import_paired_action.isEnabled():
+                choices.append((self.import_marker_action.text(), self.import_marker_action.trigger))
                 choices.append((self.import_paired_action.text(), self.import_paired_action.trigger))
-                choices.append((self.paired_template_action.text(), self.paired_template_action.trigger))
         if fit.slope_m_per_s is None:
+            if not self.state().blows or any(
+                pick.reviewed_ref is None for blow in self.state().blows for pick in (blow.original, blow.calibration)
+            ):
+                details.append("For a missing arrival, mark a point on its receiver track and choose Use point, then Apply.")
             details.append(
-                "Mark a point on each receiver track and choose Use point, then Apply. Set Pair status… and "
-                "Distances…, then Toggle fit inclusion as needed. Apply after each change. Inspect the blow table "
-                "for pick, pairing, distance and inclusion details."
+                "Check that both picks belong to the same strike. Set Pair status… and Distances…, then "
+                "Toggle fit inclusion as needed. Apply after each change. Inspect the blow table for what is missing."
             )
         return details, choices
 
@@ -929,9 +939,51 @@ class Workbench(qc.QObject):
         if self._active is None or not can_import_paired_csv(self.history):
             raise ValueError("Open a fresh receiver pair before importing picks.")
         name, _ = qw.QFileDialog.getOpenFileName(self.window, "Import paired picks", "", "CSV (*.csv)")
-        if not name:
+        if name:
+            self._preview_picks_file(name)
+
+    def import_marker_text(self):
+        from .marker_import import prepare_marker_import, write_marker_import_csv
+
+        if self._active is None or not can_import_paired_csv(self.history):
+            raise ValueError("Open a fresh receiver pair before importing marker text.")
+        marker_filter = "Marker text (*.txt *.markers);;All files (*)"
+        paths = []
+        for role in ROLES:
+            channel = self.receivers[role].channel
+            name, _ = qw.QFileDialog.getOpenFileName(
+                self.window, f"Open {role} picks for {channel}", "", marker_filter,
+            )
+            if not name:
+                return
+            paths.append(name)
+        original, calibration = paths
+        plan = prepare_marker_import(original, calibration, self.catalog, self.history)
+        dialog = qw.QMessageBox(self.window)
+        dialog.setWindowTitle("Review marker pairing")
+        dialog.setTextFormat(qc.Qt.PlainText)
+        dialog.setText(
+            f"Original ({self.receivers['original'].channel}): {Path(original).name}\n"
+            f"Calibration ({self.receivers['calibration'].channel}): {Path(calibration).name}"
+        )
+        dialog.setInformativeText(
+            f"The files contain {plan.pair_count} pick(s) per receiver. Continue if they list the same strikes "
+            "in the same order and times without an offset are UTC. Each pairing stays ambiguous "
+            "until you confirm it, and distances are left blank. Save the generated picks CSV to continue."
+        )
+        dialog.setStandardButtons(qw.QMessageBox.Yes | qw.QMessageBox.Cancel)
+        dialog.setDefaultButton(qw.QMessageBox.Cancel)
+        choice = dialog.exec_()
+        dialog.deleteLater()
+        if choice != qw.QMessageBox.Yes:
             return
-        revision = preview_paired_csv(name, self.catalog, self.history)
+        name, _ = qw.QFileDialog.getSaveFileName(self.window, "Save generated picks CSV", "marker-picks.csv", "CSV (*.csv)")
+        if name:
+            path = write_marker_import_csv(plan, name, self.catalog, self.history, session_path=self.session_path)
+            self._preview_picks_file(path, from_markers=True)
+
+    def _preview_picks_file(self, path, *, from_markers=False):
+        revision = preview_paired_csv(path, self.catalog, self.history)
         proposed = analyze(self.catalog, self.history.revisions[0].state, revision.state).reviewed
         self.render_markers()
         self.update_controls()
@@ -939,9 +991,10 @@ class Workbench(qc.QObject):
         dialog.setWindowTitle("Paired picks preview")
         dialog.setTextFormat(qc.Qt.PlainText)
         dialog.setText(f"{len(proposed.observations)} observations · {len(proposed.blow_ids)} eligible for the fit")
-        dialog.setInformativeText(
-            f"{proposed.diagnostic}\n\nChoose OK to keep this preview, then Apply in the workbench."
-        )
+        detail = proposed.diagnostic
+        if from_markers:
+            detail += "\nConfirm each same-strike pair and enter both distances before fitting."
+        dialog.setInformativeText(f"{detail}\n\nChoose OK to keep this preview, then Apply in the workbench.")
         dialog.setDetailedText("\n".join(
             f"{row.blow_id} · {row.status.replace('_', ' ')}"
             + (f" · {row.reason}" if row.reason else "")
@@ -952,6 +1005,8 @@ class Workbench(qc.QObject):
         dialog.deleteLater()
         if not keep_preview:
             self.cancel()
+        elif from_markers:
+            self._focus_review(0, self.buttons["apply"])
 
     def save_picks_template(self):
         name, _ = qw.QFileDialog.getSaveFileName(self.window, "Save paired picks template", "picks.csv", "CSV (*.csv)")
@@ -1673,6 +1728,7 @@ class Workbench(qc.QObject):
     def update_controls(self):
         paired = self._active is not None and self.history.current.state.pinned_pair is not None
         self.import_paired_action.setEnabled(paired and can_import_paired_csv(self.history))
+        self.import_marker_action.setEnabled(self.import_paired_action.isEnabled())
         self.paired_template_action.setEnabled(paired and self.history.draft is None)
         if self._active is None:
             for button in self.buttons.values():
@@ -1985,7 +2041,14 @@ class Workbench(qc.QObject):
 
     def new_blow(self, *, group_id=None):
         title = "Add blow" if group_id is None else f"Add blow to group {group_id}"
-        label, accepted = qw.QInputDialog.getText(self.window, title, "Blow ID")
+        used = {blow.blow_id for blow in self.state().blows}
+        number = 1
+        while f"B{number:02d}" in used:
+            number += 1
+        label, accepted = qw.QInputDialog.getText(
+            self.window, title, "Blow ID is a label for one strike and its two receiver picks.",
+            text=f"B{number:02d}",
+        )
         if accepted and label.strip():
             blow = Blow(label.strip(), Pick(None), Pick(None), None, None,
                         included=False, pair_status="unmatched", group_id=group_id)
