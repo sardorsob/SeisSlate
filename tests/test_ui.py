@@ -42,6 +42,36 @@ class WorkbenchTest(TestCase):
             self.assertIn(fragment, captured["text"])
         return captured["choices"]
 
+    def test_open_pair_draws_both_waveforms_in_a_long_overview(self):
+        import numpy as np
+        from obspy import Stream, Trace
+        from PyQt5.QtWidgets import QFileDialog, QInputDialog
+
+        from seisslate.ui import launch_workbench
+
+        with TemporaryDirectory() as directory:
+            files = []
+            for station in ("ORIG", "CALB"):
+                file = Path(directory) / f"{station}.mseed"
+                samples = np.arange(180_001, dtype=np.int32) % 23
+                header = {"network": "XX", "station": station, "channel": "EHZ", "sampling_rate": 1000}
+                Stream([Trace(samples, header)]).write(str(file), format="MSEED")
+                files.append((str(file), ""))
+
+            def exercise(wb):
+                with patch.object(QFileDialog, "getOpenFileName", side_effect=files), patch.object(
+                    QInputDialog, "getMultiLineText", return_value=("", True)
+                ):
+                    wb.open_pair_action.trigger()
+                start, end = wb.viewer.get_time_range()
+                self.assertLess(start, 0)
+                self.assertGreater(end, 180)
+                wb.viewer.grab()
+                plotted = set().union(*wb.viewer.track_to_nslc_ids.values())
+                self.assertEqual(plotted, {("XX", "ORIG", "", "EHZ"), ("XX", "CALB", "", "EHZ")})
+
+            launch_workbench(check=exercise)
+
     def test_analyze_guides_a_raw_pair_through_manual_fit_and_reopen(self):
         from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
         from pyrocko.gui.snuffler.marker import Marker
@@ -68,7 +98,17 @@ class WorkbenchTest(TestCase):
             self.assertNotIn("Add blow…", choices)
             self.assertIs(wb.history.draft, draft)
             wb.buttons["apply"].click()
+            wb.fit_toggle.setChecked(False)
+            _, end = wb.viewer.get_time_range()
+            wb.viewer.set_time_range(end + 10, end + 20)
             self.inspect_analysis(wb, "Show paired review", "1 incomplete", "At least two valid included pairs")
+            start, end = wb.viewer.get_time_range()
+            self.assertLess(start, 946684800)
+            self.assertGreater(end, 946684802.999)
+            self.assertTrue(wb.canvas.isVisible())
+            self.assertIn("Numerical fit unavailable", [label.get_text() for label in wb.axes.texts])
+            self.assertFalse(wb.axes.axison)
+            self.assertFalse(wb.axes.lines)
 
             def complete(blow_id, points, distances):
                 wb.select_blow(blow_id, zoom=False)
@@ -103,6 +143,7 @@ class WorkbenchTest(TestCase):
                                   "zero residual degrees of freedom", "Field velocity withheld")
             self.assertEqual(wb.review_tabs.currentIndex(), 0)
             self.assertTrue(wb.fit_toggle.isChecked())
+            self.assertTrue(wb.axes.axison)
             self.assertEqual(wb.table.rowCount(), 2)
 
             wb.select_blow("B01", role="original")
