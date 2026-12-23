@@ -24,6 +24,7 @@ from .analysis import Analysis, analyze
 from .evidence import PickDecision, RawConfirmation, RawEvidenceView, require_reason
 from .example import load_example
 from .groups import GroupWindow, inspect_group, load_group_csv
+from .hammer_view import HammerReview
 from .raw_view import RAW_ORDINATE_SCALE, RawView
 from .review import (
     Blow, Pick, Receiver, ReviewHistory, ReviewState, Revision, Role, add_blow, add_groups, mask_spans,
@@ -162,6 +163,9 @@ class Workbench(qc.QObject):
         self.export_action.setToolTip("Export the applied picks and fit results as a spreadsheet CSV.")
         file_menu.addSeparator()
         file_menu.addAction(self.analyze_action)
+        self.hammer_action = file_menu.addAction("Suggest picks…")
+        self.hammer_action.triggered.connect(self.wrap(self.suggest_picks))
+        self.hammer_rescan_action = file_menu.addAction("Rescan last hammer window")
         self.export_evidence_action = file_menu.addAction("Export evidence CSV…")
         self.export_evidence_action.triggered.connect(self.wrap(self.export_evidence_review))
         self.export_rms_action = file_menu.addAction("Export RMS review CSV…")
@@ -320,6 +324,9 @@ class Workbench(qc.QObject):
         self.review_dock = panel.parentWidget()
         self.review_dock.show()
         self.create_evidence_panel()
+        self.hammer_review = HammerReview(self)
+        self.hammer_rescan_action.triggered.connect(self.wrap(self.hammer_review.rescan))
+        self.evidence_dock.visibilityChanged.connect(self.hammer_review.sync)
         self.role.currentIndexChanged.connect(self.update_controls)
         self.connect_rms_panel()
 
@@ -729,6 +736,7 @@ class Workbench(qc.QObject):
                 return True
             self._cancel_recording_load()
             self._source_loader.close()
+            self.hammer_review.discard()
         if event_type == qc.QEvent.KeyPress and watched is getattr(self, "viewer", None):
             protected = (qc.Qt.Key_Left, qc.Qt.Key_Right, qc.Qt.Key_Backspace, qc.Qt.Key_Delete)
             if event.key() in protected and any(
@@ -783,6 +791,7 @@ class Workbench(qc.QObject):
                 raise ValueError("The selected channels have overlapping source segments. Choose unambiguous recordings.")
         traces = [Trace(*_nslc(seg.channel), tmin=seg.start_ns / NS_PER_SECOND,
                         deltat=1 / seg.sampling_rate_hz, ydata=seg.data) for seg in segments]
+        self.hammer_review.reset()
         for marker in list(self.overlay.get_markers()):
             if marker not in self.managed_markers:
                 self.viewer.remove_marker(marker)
@@ -882,7 +891,7 @@ class Workbench(qc.QObject):
             details, choices = self.paired_analysis_actions()
             dialog.setInformativeText("\n\n".join(details))
         buttons = {dialog.addButton(label, qw.QMessageBox.ActionRole): show for label, show in choices}
-        if self.import_combined_action.isEnabled():
+        if len(choices) >= 5:
             button_box = dialog.findChild(qw.QDialogButtonBox)
             if button_box is not None:
                 button_box.setOrientation(qc.Qt.Vertical)
@@ -922,12 +931,18 @@ class Workbench(qc.QObject):
             details.append("A separate preview is active. Apply or Cancel preview before starting another edit.")
             return details, [("Return to preview", lambda: self._focus_review(0, self.buttons["apply"]))]
         choices = [("Show paired review", self._show_paired_analysis)]
+        if self.hammer_action.isEnabled():
+            choices.append((self.hammer_action.text(), self.hammer_action.trigger))
+        if self.hammer_rescan_action.isEnabled():
+            choices.append((self.hammer_rescan_action.text(), self.hammer_rescan_action.trigger))
         if not fit.observations:
             details = [
                 "No observations. To enter picks manually, add a blow and mark a point on each receiver. "
                 "Choose Use point, then Apply.",
                 "Imported reference curves unavailable for this review.",
             ]
+            if self.hammer_action.isEnabled():
+                details.insert(1, "Suggest picks scans the visible overlap of continuous 1000 Hz recordings.")
             choices.append(("Add blow…", self._add_analysis_blow))
             if self.import_paired_action.isEnabled():
                 details.insert(1, "For one Snuffler file with both receivers, choose Import combined markers. "
@@ -1141,6 +1156,10 @@ class Workbench(qc.QObject):
         add = self.buttons["add"]
         self._focus_review(0, add)
         add.click()
+
+    def suggest_picks(self):
+        start, stop = self.viewer.get_time_range()
+        self.hammer_review.start(_marker_ns(start), _marker_ns(stop))
 
     def _recording_load_stamp(self):
         if self._active is None:
@@ -1846,6 +1865,7 @@ class Workbench(qc.QObject):
         return tuple(issues) or ("original",)
 
     def update_controls(self):
+        self.hammer_review.sync()
         paired = self._active is not None and self.history.current.state.pinned_pair is not None
         self.import_paired_action.setEnabled(paired and can_import_paired_csv(self.history))
         self.import_marker_action.setEnabled(self.import_paired_action.isEnabled())
@@ -2160,15 +2180,18 @@ class Workbench(qc.QObject):
         summary = f"Included {blow.blow_id} in fit" if included else f"Excluded {blow.blow_id} from fit"
         self.preview(state, summary, use_edit_reason=False)
 
-    def new_blow(self, *, group_id=None):
-        title = "Add blow" if group_id is None else f"Add blow to group {group_id}"
+    def next_blow_id(self):
         used = {blow.blow_id for blow in self.state().blows}
         number = 1
         while f"B{number:02d}" in used:
             number += 1
+        return f"B{number:02d}"
+
+    def new_blow(self, *, group_id=None):
+        title = "Add blow" if group_id is None else f"Add blow to group {group_id}"
         label, accepted = qw.QInputDialog.getText(
             self.window, title, "Blow ID is a label for one strike and its two receiver picks.",
-            text=f"B{number:02d}",
+            text=self.next_blow_id(),
         )
         if accepted and label.strip():
             blow = Blow(label.strip(), Pick(None), Pick(None), None, None,
