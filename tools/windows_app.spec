@@ -18,7 +18,15 @@ datas = [(str(assets / "seisslate.png"), "seisslate/assets")]
 for filename in ("baseline.csv", "expected.json", "original.mseed", "calibration.mseed"):
     datas.append((str(synthetic / filename), "fixtures/synthetic"))
 datas += collect_data_files("pyrocko")
-datas += collect_data_files("obspy", includes=["RELEASE-VERSION"])
+datas += collect_data_files(
+    "obspy",
+    includes=[
+        "RELEASE-VERSION",
+        "imaging/data/pqlx.npz",
+        "imaging/data/viridis.npz",
+        "imaging/data/viridis_white.npy",
+    ],
+)
 for distribution in ("seisslate", "obspy", "pyrocko", "PyQt5", "numpy", "matplotlib"):
     datas += copy_metadata(distribution)
 datas += copy_metadata("fluvial-hammer-picker")
@@ -44,8 +52,8 @@ analysis = Analysis(
         "scipy.signal",
         "scipy.signal.windows",
     ],
-    # ObsPy finds RELEASE-VERSION using this module's on-disk source path.
-    module_collection_mode={"obspy.core.util.version": "py"},
+    # ObsPy loads RELEASE-VERSION and colormap data relative to these source files.
+    module_collection_mode={"obspy.core.util.version": "py", "obspy.imaging.cm": "py"},
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(
