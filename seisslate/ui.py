@@ -1004,7 +1004,9 @@ class Workbench(qc.QObject):
                 return
             paths.append(name)
         original, calibration = paths
-        plan = prepare_marker_import(original, calibration, self.catalog, self.history, allow_clip_window=True)
+        plan = prepare_marker_import(
+            original, calibration, self.catalog, self.history, allow_clip_window=True, allow_reconcile=True,
+        )
         self._review_marker_import(plan)
 
     def import_combined_markers(self):
@@ -1016,12 +1018,29 @@ class Workbench(qc.QObject):
             self.window, "Open combined Snuffler markers", "", f"All files (*);;{MARKER_FILES}",
         )
         if name:
-            plan = prepare_combined_marker_import(name, self.catalog, self.history, allow_clip_window=True)
+            plan = prepare_combined_marker_import(
+                name, self.catalog, self.history, allow_clip_window=True, allow_reconcile=True,
+            )
             self._review_marker_import(plan)
 
     def _review_marker_import(self, plan):
         from .marker_import import write_marker_import_csv
 
+        reconciled = plan.needs_reconciliation
+        if reconciled:
+            from .marker_reconcile import reconcile_markers
+
+            plan = reconcile_markers(self.window, plan)
+            if plan is None:
+                return
+        elif not self._confirm_marker_order(plan):
+            return
+        name, _ = qw.QFileDialog.getSaveFileName(self.window, "Save generated picks CSV", "marker-picks.csv", "CSV (*.csv)")
+        if name:
+            path = write_marker_import_csv(plan, name, self.catalog, self.history, session_path=self.session_path)
+            self._preview_picks_file(path, from_markers=True, linked_pairs=plan.pair_count if reconciled else None)
+
+    def _confirm_marker_order(self, plan):
         dialog = qw.QMessageBox(self.window)
         dialog.setWindowTitle("Review marker pairing")
         dialog.setTextFormat(qc.Qt.PlainText)
@@ -1048,14 +1067,9 @@ class Workbench(qc.QObject):
         dialog.setDefaultButton(qw.QMessageBox.Cancel)
         choice = dialog.exec_()
         dialog.deleteLater()
-        if choice != qw.QMessageBox.Yes:
-            return
-        name, _ = qw.QFileDialog.getSaveFileName(self.window, "Save generated picks CSV", "marker-picks.csv", "CSV (*.csv)")
-        if name:
-            path = write_marker_import_csv(plan, name, self.catalog, self.history, session_path=self.session_path)
-            self._preview_picks_file(path, from_markers=True)
+        return choice == qw.QMessageBox.Yes
 
-    def _preview_picks_file(self, path, *, from_markers=False):
+    def _preview_picks_file(self, path, *, from_markers=False, linked_pairs=None):
         revision = preview_paired_csv(path, self.catalog, self.history)
         proposed = analyze(self.catalog, self.history.revisions[0].state, revision.state).reviewed
         self.render_markers()
@@ -1070,6 +1084,9 @@ class Workbench(qc.QObject):
                 "\nResolve any picks between samples, confirm each same-strike pair, "
                 "and enter both distances before fitting."
             )
+        if linked_pairs is not None:
+            unpaired = len(proposed.observations) - linked_pairs
+            detail += f"\nReconciled marker rows · {linked_pairs} linked pairs · {unpaired} unpaired picks."
         dialog.setInformativeText(f"{detail}\n\nChoose OK to keep this preview, then Apply in the workbench.")
         dialog.setDetailedText("\n".join(
             f"{row.blow_id} · {row.status.replace('_', ' ')}"

@@ -13,13 +13,17 @@ from seisslate.example import load_example
 from seisslate.marker_import import (
     MarkerImportError,
     MarkerImportPlan,
+    MarkerLink,
+    parse_marker_lag_bound,
     prepare_combined_marker_import,
     prepare_marker_import,
+    reconcile_marker_import,
+    suggest_marker_links,
     write_marker_import_csv,
 )
 from seisslate.review import ReviewHistory
-from seisslate.session import save_session
-from seisslate.sources import Segment
+from seisslate.session import load_session, save_session
+from seisslate.sources import Segment, utc_ns
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
@@ -46,13 +50,30 @@ class MarkerImportTest(unittest.TestCase):
         return prepare_marker_import(self.original_path, self.calibration_path, self.catalog, self.history)
 
     def prepare_combined(
-        self, *rows: str, version: str = "0.3", allow_clip_window: bool = False,
+        self, *rows: str, version: str = "0.3", allow_clip_window: bool = False, allow_reconcile: bool = False,
     ) -> MarkerImportPlan:
         self.original_path.write_text(
             "\n".join((f"# Snuffler Markers File Version {version}", *rows)) + "\n", encoding="utf-8",
         )
         return prepare_combined_marker_import(
             self.original_path, self.catalog, self.history, allow_clip_window=allow_clip_window,
+            allow_reconcile=allow_reconcile,
+        )
+
+    def prepare_unequal(
+        self, original: list[str], calibration: list[str], *, combined: bool = False,
+    ) -> MarkerImportPlan:
+        if combined:
+            return self.prepare_combined(
+                *(f"{stamp} 0 {self.original.channel}" for stamp in original),
+                *(f"{stamp} 0 {self.calibration.channel}" for stamp in calibration),
+                allow_clip_window=True, allow_reconcile=True,
+            )
+        self.original_path.write_text("\n".join(original) + "\n", encoding="utf-8")
+        self.calibration_path.write_text("\n".join(calibration) + "\n", encoding="utf-8")
+        return prepare_marker_import(
+            self.original_path, self.calibration_path, self.catalog, self.history,
+            allow_clip_window=True, allow_reconcile=True,
         )
 
     def read_export(self, plan: MarkerImportPlan | None = None) -> list[dict[str, str]]:
@@ -336,3 +357,118 @@ class MarkerImportTest(unittest.TestCase):
         with self.assertRaisesRegex(MarkerImportError, "untouched paired review"):
             write_marker_import_csv(plan, self.output, self.catalog, self.history)
         self.assertFalse(self.output.exists())
+
+    def test_unequal_imports_preserve_every_retained_timestamp_at_both_clip_sizes(self) -> None:
+        def time(ms: int) -> str:
+            return f"2000-01-01 00:00:{ms // 1_000:02d}.{ms % 1_000:03d}"
+
+        for original_count in (76, 44):
+            for combined in (True, False):
+                with self.subTest(original_count=original_count, combined=combined):
+                    original = [time(100 + index * 20) for index in range(original_count)]
+                    calibration = [time(101 + index * 20) for index in range(original_count)] + [time(2700)]
+                    plan = self.prepare_unequal(
+                        original + [time(3100)], calibration + [time(3200), time(3300)], combined=combined,
+                    )
+                    self.assertTrue(plan.needs_reconciliation)
+                    self.assertEqual(plan.retained_counts, (original_count, original_count + 1))
+                    self.assertEqual(plan.excluded_outside_window, (1, 2))
+                    with self.assertRaisesRegex(MarkerImportError, "before saving"):
+                        write_marker_import_csv(plan, self.output, self.catalog, self.history)
+                    candidates = suggest_marker_links(plan, parse_marker_lag_bound("1"))
+                    reconciled = reconcile_marker_import(plan, candidates)
+                    self.assertEqual(reconciled.pair_count, original_count)
+                    self.assertFalse(reconciled.needs_reconciliation)
+                    rows = self.read_export(reconciled)
+                    for role, expected in (("original", original), ("calibration", calibration)):
+                        values = [row[f"{role}_pick_utc"] for row in rows if row[f"{role}_pick_utc"]]
+                        self.assertEqual(values, [stamp.replace(" ", "T") + "Z" for stamp in expected])
+                    self.assertEqual(rows[-1]["pair_status"], "unmatched")
+                    self.assertEqual(rows[-1]["requested_included"], "false")
+                    self.assertIn("1 Original and 2 Calibration", rows[-1]["timing_note"])
+
+    def test_proposals_require_mutual_uniqueness_and_include_exact_boundaries(self) -> None:
+        original = [
+            "2000-01-01T00:00:00.100Z", "2000-01-01T00:00:00.103Z", "2000-01-01T00:00:00.500Z",
+            "2000-01-01T00:00:00.750Z", "1999-12-31T16:00:01.250-08:00", "2000-01-01T00:00:00Z",
+        ]
+        calibration = [
+            "2000-01-01T00:00:02.999Z", "2000-01-01T00:00:00.101Z", "2000-01-01T00:00:00.498Z",
+            "2000-01-01T00:00:00.100Z", "2000-01-01T00:00:00.752000001Z", "2000-01-01T00:00:01.252Z",
+            "2000-01-01T00:00:02.999000001Z", "2000-01-01T00:00:02.100Z",
+        ]
+        plan = self.prepare_unequal(original, calibration)
+        self.assertEqual(plan.retained_counts, (6, 7))
+        self.assertEqual(plan.excluded_outside_window, (0, 1))
+        bound = parse_marker_lag_bound("+2.000000")
+        self.assertEqual(parse_marker_lag_bound(".000001"), 1)
+        for invalid in ("", "0", "-2", "NaN", "inf", "two", "1.0000001"):
+            with self.subTest(invalid=invalid), self.assertRaises(MarkerImportError):
+                parse_marker_lag_bound(invalid)
+        proposals = suggest_marker_links(plan, bound)
+        self.assertEqual(proposals, (MarkerLink(3, 3, bound), MarkerLink(5, 6, bound)))
+        with self.assertRaisesRegex(MarkerImportError, "mutually unique"):
+            reconcile_marker_import(plan, (MarkerLink(2, 2, bound), MarkerLink(1, 4)))
+        for invalid_links, expected in (
+            ((MarkerLink(1, 1), MarkerLink(1, 2)), "only be linked once"),
+            ((MarkerLink(1, 1), MarkerLink(2, 1)), "only be linked once"),
+            ((MarkerLink(0, 1),), "outside the retained"),
+            ((MarkerLink(1, 8),), "outside the retained"),
+        ):
+            with self.subTest(invalid_links=invalid_links), self.assertRaisesRegex(MarkerImportError, expected):
+                reconcile_marker_import(plan, invalid_links)
+
+    def test_one_side_can_have_no_retained_markers_and_export_keeps_the_other_side(self) -> None:
+        for original, calibration, role in (
+            (["2000-01-01 00:00:03.200", "2000-01-01 00:00:03.300"], [CALIBRATION_TIME], "calibration"),
+            ([ORIGINAL_TIME], ["2000-01-01 00:00:03.200", "2000-01-01 00:00:03.300"], "original"),
+        ):
+            for combined in (True, False):
+                with self.subTest(role=role, combined=combined):
+                    plan = self.prepare_unequal(original, calibration, combined=combined)
+                    self.assertEqual(suggest_marker_links(plan, 1_000_000_000), ())
+                    row, = self.read_export(reconcile_marker_import(plan, ()))
+                    self.assertEqual(row["pair_status"], "unmatched")
+                    self.assertEqual(row["requested_included"], "false")
+                    self.assertIn(role.capitalize(), row["inclusion_reason"])
+                    self.assertTrue(row[f"{role}_pick_utc"])
+                    opposite = "original" if role == "calibration" else "calibration"
+                    self.assertEqual(row[f"{opposite}_pick_utc"], "")
+        with self.assertRaisesRegex(MarkerImportError, "shared recording window"):
+            self.prepare_unequal(["2000-01-01 00:00:03.500"], calibration)
+
+    def test_reconciled_export_retains_provenance_and_exclusions_through_apply_reopen(self) -> None:
+        plan = self.prepare_unequal(
+            [ORIGINAL_TIME, "2000-01-01 00:00:00.800000001", "2000-01-01 00:00:01.100"],
+            [CALIBRATION_TIME, "2000-01-01 00:00:00.800", "2000-01-01 00:00:01.200", "2000-01-01 00:00:03.100",
+             "2000-01-01 00:00:01.300"],
+        )
+        bound = parse_marker_lag_bound(".000001")
+        proposed, = suggest_marker_links(plan, bound)
+        finalized = reconcile_marker_import(plan, (MarkerLink(1, 1), proposed))
+        self.check_protected_destinations(finalized)
+        before = [path.read_bytes() for path in (self.original_path, self.calibration_path)]
+        manual, automatic, original_only, *calibration_only = self.read_export(finalized)
+        self.assertIn("Manually linked", manual["pair_reason"])
+        self.assertIn("Original minus Calibration -40 ms", manual["pair_reason"])
+        self.assertIn("0.000001 ms", automatic["pair_reason"])
+        self.assertIn("Original minus Calibration +0.000001 ms", automatic["pair_reason"])
+        self.assertEqual(original_only["calibration_pick_utc"], "")
+        self.assertTrue(all(row["original_pick_utc"] == "" for row in calibration_only))
+        self.assertIsNone(self.history.draft)
+        draft = paired_import.preview_paired_csv(self.output, self.catalog, self.history)
+        self.assertEqual([blow.pair_status for blow in draft.state.blows], ["ambiguous"] * 2 + ["unmatched"] * 3)
+        self.assertEqual([blow.included for blow in draft.state.blows], [True, True, False, False, False])
+        self.assertTrue(all(blow.distance_original_m is None for blow in draft.state.blows))
+        self.assertTrue(all(blow.distance_calibration_m is None for blow in draft.state.blows))
+        self.assertEqual(draft.state.blows[1].original.imported_ns, utc_ns("2000-01-01T00:00:00.800000001Z"))
+        self.assertIsNone(draft.state.blows[1].original.reviewed_ref)
+        reviewed = analyze(self.catalog, self.history.current.state, draft.state).reviewed
+        self.assertEqual(reviewed.blow_ids, ())
+        self.assertIsNone(reviewed.slope_m_per_s)
+        saved_path = self.folder / "reconciled.json"
+        applied = self.history.apply()
+        save_session(saved_path, self.catalog, self.history)
+        _, reopened = load_session(saved_path)
+        self.assertEqual(reopened.current, applied)
+        self.assertEqual([path.read_bytes() for path in (self.original_path, self.calibration_path)], before)
