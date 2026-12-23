@@ -17,6 +17,8 @@ cd SeisSlate
 
 ### Windows
 
+If you downloaded **SeisSlate-Windows-x64** from a successful Windows desktop build, extract the entire ZIP and double-click `SeisSlate.exe`. Keep the `_internal` folder beside it. This unsigned portable build includes the hammer detector. [Build and check the Windows app](docs/pilot-validation.md#build-a-portable-windows-app)
+
 Use the x64 build of Python 3.13. Run these commands from the SeisSlate folder. The install command adds the app and its desktop dependencies to a local virtual environment.
 
 ```powershell

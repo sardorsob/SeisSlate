@@ -141,6 +141,32 @@ build/macos/venv/bin/python -m PyInstaller --noconfirm --workpath build/macos/wo
 
 Open `dist/SeisSlate.app` from Finder. The bundle includes the synthetic example and its expected source checksums. Try **Synthetic example**, confirm that the waveforms, table, and fit load, then save and reopen a review. Repeat after copying the app to a folder outside the checkout. Build and use this bundle locally. Downloadable distribution has a separate signing and verification process. [Apple distribution guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
+## Build a portable Windows app
+
+Use Git and x64 Python 3.13 on Windows. Run these commands in PowerShell from the SeisSlate checkout.
+
+```powershell
+py -3.13 -m venv build\windows\venv
+$python = '.\build\windows\venv\Scripts\python.exe'
+& $python -m pip install --only-binary=:all: -r tools/windows-build-requirements.txt
+& $python -m pip install --no-build-isolation -c tools/windows-build-requirements.txt ".[desktop,hammer]"
+& $python -m pip check
+& $python -m PyInstaller --noconfirm --workpath build/windows/work --distpath dist tools/windows_app.spec
+```
+
+Double-click `dist\SeisSlate\SeisSlate.exe`. Keep the entire folder together when moving it. The app includes the detector and runs without a separate Python installation.
+
+The **Windows desktop build** workflow launches the executable from a different folder, checks that it opens and closes, then drives **Analyze…** using synthetic MiniSEED recordings. The **windows-analyze-report** artifact contains the results. A successful build also provides the **SeisSlate-Windows-x64** ZIP. To repeat the packaged analysis check locally, run the following commands.
+
+```powershell
+$report = Join-Path $env:TEMP ('seisslate-analyze-' + [guid]::NewGuid() + '.json')
+$check = Start-Process .\dist\SeisSlate\SeisSlate.exe -ArgumentList "--smoke-analyze `"$report`"" -Wait -PassThru
+Get-Content -LiteralPath $report
+$check.ExitCode
+```
+
+Expect exit code `0`, a `passed` result, the `windows` Qt backend, and hammer onsets at sample 2600 on Original and 2507 on Calibration. Those indices belong to different recording start times. They check the software on known inputs. Field accuracy requires a separate comparison with reviewed recordings.
+
 ## Windows workstation
 
 Install the [desktop pilot](../README.md#install-the-desktop-pilot) from the checkout. Use x64 CPython 3.13. If the guest is Windows 11 Arm, select the x64 Python installer and check that the environment reports `win-amd64`. This exercises the packaged x64 dependencies through Windows emulation. Record VM results separately from results on the intended workstation. [Windows on Arm emulation](https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation) · [Pyrocko release wheels](https://pypi.org/project/pyrocko/2026.11.5/#files)
