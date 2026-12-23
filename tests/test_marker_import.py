@@ -10,9 +10,16 @@ from tempfile import TemporaryDirectory
 from seisslate import paired_import
 from seisslate.analysis import analyze
 from seisslate.example import load_example
-from seisslate.marker_import import MarkerImportError, MarkerImportPlan, prepare_marker_import, write_marker_import_csv
+from seisslate.marker_import import (
+    MarkerImportError,
+    MarkerImportPlan,
+    prepare_combined_marker_import,
+    prepare_marker_import,
+    write_marker_import_csv,
+)
 from seisslate.review import ReviewHistory
 from seisslate.session import save_session
+from seisslate.sources import Segment
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
@@ -38,8 +45,19 @@ class MarkerImportTest(unittest.TestCase):
     def prepare(self) -> MarkerImportPlan:
         return prepare_marker_import(self.original_path, self.calibration_path, self.catalog, self.history)
 
-    def read_export(self) -> list[dict[str, str]]:
-        plan = self.prepare()
+    def prepare_combined(
+        self, *rows: str, version: str = "0.3", allow_clip_window: bool = False,
+    ) -> MarkerImportPlan:
+        self.original_path.write_text(
+            "\n".join((f"# Snuffler Markers File Version {version}", *rows)) + "\n", encoding="utf-8",
+        )
+        return prepare_combined_marker_import(
+            self.original_path, self.catalog, self.history, allow_clip_window=allow_clip_window,
+        )
+
+    def read_export(self, plan: MarkerImportPlan | None = None) -> list[dict[str, str]]:
+        if plan is None:
+            plan = self.prepare()
         self.assertEqual(write_marker_import_csv(plan, self.output, self.catalog, self.history), self.output)
         with self.output.open(encoding="utf-8", newline="") as file:
             reader = csv.DictReader(file)
@@ -72,6 +90,8 @@ class MarkerImportTest(unittest.TestCase):
 
         draft = paired_import.preview_paired_csv(self.output, self.catalog, self.history)
         first, second = draft.state.blows
+        assert first.original.original_ref is not None
+        assert first.calibration.original_ref is not None
         self.assertEqual(first.original.original_ref.sample_index, 815)
         self.assertEqual(first.calibration.original_ref.sample_index, 800)
         self.assertEqual(second.original.imported_ns, 946684800360000001)
@@ -97,6 +117,103 @@ class MarkerImportTest(unittest.TestCase):
                 row, = self.read_export()
                 self.assertEqual(row["original_pick_utc"], "2000-01-01T00:00:00.360Z")
                 self.assertEqual(row["calibration_pick_utc"], "2000-01-01T00:00:00.400Z")
+
+    def test_combined_splits_by_exact_channel_and_preserves_each_channels_file_order(self) -> None:
+        for version, tail in (
+            ("0.2", "None None None 'Hammer strike' -1 False"),
+            ("0.3", "None None None 'Hammer strike' 1 False 0.00005"),
+        ):
+            with self.subTest(version=version):
+                plan = self.prepare_combined(
+                    f"{CALIBRATION_TIME} 0 {self.calibration.channel}",
+                    f"phase: {ORIGINAL_TIME} 1 {self.calibration.channel} {tail}",
+                    f"phase: 2000-01-01 00:00:00.815 1 {self.original.channel} {tail}",
+                    f"{ORIGINAL_TIME} 0 {self.original.channel}",
+                    version=version,
+                )
+                self.assertEqual(plan.pair_count, 2)
+                self.assertEqual(plan.excluded_outside_window, (0, 0))
+                first, second = self.read_export(plan)
+                self.assertEqual(first["original_pick_utc"], "2000-01-01T00:00:00.815Z")
+                self.assertEqual(first["calibration_pick_utc"], "2000-01-01T00:00:00.400Z")
+                self.assertEqual(second["original_pick_utc"], "2000-01-01T00:00:00.360Z")
+                self.assertEqual(second["calibration_pick_utc"], second["original_pick_utc"])
+                draft = paired_import.preview_paired_csv(self.output, self.catalog, self.history)
+                for blow in draft.state.blows:
+                    self.assertEqual(blow.pair_status, "ambiguous")
+                    self.assertIsNone(blow.distance_original_m)
+                    self.assertIsNone(blow.distance_calibration_m)
+                self.history.cancel()
+
+    def test_combined_rejects_invalid_rows_without_dropping_them(self) -> None:
+        original, calibration = self.original.channel, self.calibration.channel
+        for row, issue in (
+            (ORIGINAL_TIME, "native"),
+            (f"{ORIGINAL_TIME} 0 None", "trace"),
+            (f"{ORIGINAL_TIME} 0 XX.OTHER..EHZ", "trace"),
+            (f"{ORIGINAL_TIME} 0 XX.*..EHZ", "trace"),
+            (f"{ORIGINAL_TIME} 0 {original},{calibration}", "trace"),
+            (f"{ORIGINAL_TIME} 2000-01-01 00:00:00.390 0.03 0 {original}", "interval"),
+            (f"event: {ORIGINAL_TIME} 0 12345 0 0 0 0 None test None", "event"),
+            (f"phase: {ORIGINAL_TIME} 1 {original} None None None P 1 False nan", "uncertainty"),
+            (f"2000-02-30 00:00:00.360 0 {original}", "timestamp"),
+            (f"1999-12-31 16:00:00.360-08:00 0 {original}", "duplicate"),
+        ):
+            with self.subTest(issue=issue, row=row):
+                with self.assertRaisesRegex(MarkerImportError, rf"original\.txt.*line 4.*{issue}"):
+                    self.prepare_combined(
+                        f"{ORIGINAL_TIME} 0 {original}", f"{CALIBRATION_TIME} 0 {calibration}", row,
+                    )
+        self.assertFalse(self.output.exists())
+        self.assertIsNone(self.history.draft)
+
+    def test_combined_requires_both_channels_and_explicit_clip_window_permission(self) -> None:
+        original = f"{ORIGINAL_TIME} 0 {self.original.channel}"
+        calibration = f"{CALIBRATION_TIME} 0 {self.calibration.channel}"
+        outside = f"1999-12-31 00:00:00.500 0 {self.original.channel}"
+        with self.assertRaisesRegex(MarkerImportError, "no point markers.*calibration"):
+            self.prepare_combined(original, outside, allow_clip_window=True)
+        with self.assertRaisesRegex(MarkerImportError, "same number"):
+            self.prepare_combined(original, outside, calibration)
+        plan = self.prepare_combined(original, outside, calibration, allow_clip_window=True)
+        self.assertEqual(plan.pair_count, 1)
+        self.assertEqual(plan.excluded_outside_window, (1, 0))
+        row, = self.read_export(plan)
+        self.assertEqual(row["original_pick_utc"], "2000-01-01T00:00:00.360Z")
+        plan = self.prepare_combined(outside, calibration, allow_clip_window=True)
+        self.assertEqual(plan.excluded_outside_window, (0, 0))
+        row, = self.read_export(plan)
+        self.assertEqual(row["original_pick_utc"], "1999-12-31T00:00:00.500Z")
+        with self.assertRaisesRegex(MarkerImportError, "shared recording window"):
+            self.prepare_combined(
+                original, outside, f"1999-12-31 00:00:00.700 0 {self.calibration.channel}", allow_clip_window=True,
+            )
+
+    def test_combined_requires_supported_version_header(self) -> None:
+        original = f"{ORIGINAL_TIME} 0 {self.original.channel}"
+        self.original_path.write_text(original + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(MarkerImportError, "line 1.*version header"):
+            prepare_combined_marker_import(self.original_path, self.catalog, self.history)
+        with self.assertRaisesRegex(MarkerImportError, "line 1.*version"):
+            self.prepare_combined(original, version="0.4")
+
+    def test_combined_cannot_disambiguate_the_same_trace_id_across_sources(self) -> None:
+        def rechannel(segment: Segment) -> Segment:
+            return Segment(
+                segment.source_hash, self.original.channel, segment.segment_id, segment.start_ns,
+                segment.sampling_rate_hz, segment.data,
+            )
+
+        sources = tuple(
+            replace(source, segments=tuple(rechannel(segment) for segment in source.segments))
+            if source.sha256 == self.calibration.source_hash else source
+            for source in self.catalog.sources
+        )
+        catalog = replace(self.catalog, sources=sources)
+        calibration = replace(self.calibration, channel=self.original.channel)
+        history = ReviewHistory(replace(self.history.current.state, receivers=(self.original, calibration)))
+        with self.assertRaisesRegex(MarkerImportError, "distinct assigned trace IDs"):
+            prepare_combined_marker_import(self.original_path, catalog, history)
 
     def test_native_unsupported_and_malformed_rows_report_the_input_line(self) -> None:
         trace = self.original.channel
@@ -170,8 +287,30 @@ class MarkerImportTest(unittest.TestCase):
             write_marker_import_csv(plan, self.output, self.catalog, self.history)
         self.assertFalse(self.output.exists())
 
-    def test_writing_cannot_replace_marker_sources_session_or_recording(self) -> None:
+    def test_distinct_marker_files_that_become_aliases_cannot_be_written(self) -> None:
+        self.calibration_path.write_bytes(self.original_path.read_bytes())
         plan = self.prepare()
+        self.calibration_path.unlink()
+        os.link(self.original_path, self.calibration_path)
+        with self.assertRaisesRegex(MarkerImportError, "distinct"):
+            write_marker_import_csv(plan, self.output, self.catalog, self.history)
+        self.assertFalse(self.output.exists())
+
+    def test_combined_guards_changed_marker_input_and_destination(self) -> None:
+        plan = self.prepare_combined(
+            f"{ORIGINAL_TIME} 0 {self.original.channel}", f"{CALIBRATION_TIME} 0 {self.calibration.channel}",
+        )
+        self.check_protected_destinations(plan)
+        self.output.write_bytes(b"prior export")
+        self.original_path.write_text("# changed\n", encoding="utf-8")
+        with self.assertRaisesRegex(MarkerImportError, "original.txt.*changed"):
+            write_marker_import_csv(plan, self.output, self.catalog, self.history)
+        self.assertEqual(self.output.read_bytes(), b"prior export")
+
+    def test_writing_cannot_replace_marker_sources_session_or_recording(self) -> None:
+        self.check_protected_destinations(self.prepare())
+
+    def check_protected_destinations(self, plan: MarkerImportPlan) -> None:
         marker_alias = self.folder / "marker-alias.csv"
         os.link(self.original_path, marker_alias)
         marker_copy = self.folder / "marker-copy.csv"

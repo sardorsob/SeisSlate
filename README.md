@@ -51,7 +51,11 @@ The example also includes a missing arrival at a recording gap. Use the full wal
 
 ## Choose a review workflow
 
-After opening your own recording, choose **Analyze…** to check what is ready and find the next action. In a fresh paired review, import existing Snuffler picks or timestamp lists with **Import marker text…**, import a paired picks CSV, or enter picks manually. [Analyze and import paired picks](docs/pilot-validation.md#analyze-your-own-miniseed)
+Choose **Open pair…** to load two receiver recordings, then **Analyze…**. MiniSEED supplies the waveforms. The synthetic example also includes picks and distances, which is why it can show a fit immediately.
+
+- For one Snuffler file containing both receivers, choose **Import combined markers…**. For one file per receiver, choose **Import marker text…**. Use **Import picks CSV…** for a paired spreadsheet or **Add blow…** for manual entry.
+- Check the preview and click **Apply** to populate the table. **Analyze… → Review next issue** takes you to the first incomplete blow requested for the fit. Apply each edit you want to keep. Manually added blows start outside the fit. Use **Toggle fit inclusion** when you’re ready to include one.
+- Choose **Analyze… → Show paired review** to see the table and plot. A fitted line needs at least two included, confirmed pairs with resolved samples, distances and distinct arrival time differences. [Walk through a paired review](docs/pilot-validation.md#analyze-your-own-miniseed)
 
 | To do this | Where to start |
 | --- | --- |

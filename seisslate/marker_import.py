@@ -45,6 +45,7 @@ class MarkerImportPlan:
     calibration: _MarkerFile
     receivers: tuple[Receiver, Receiver]
     excluded_outside_window: tuple[int, int] = (0, 0)
+    combined: bool = False
 
     @property
     def original_path(self) -> Path:
@@ -97,7 +98,7 @@ def _check_phase_metadata(fields: list[str]) -> None:
             raise ValueError("Invalid Snuffler phase uncertainty")
 
 
-def _snuffler_point(text: str, version: str | None, channel: str) -> str:
+def _snuffler_point(text: str, version: str | None, channels: tuple[str, ...]) -> tuple[str, str]:
     if version is None:
         raise ValueError("Expected one ISO timestamp or a native Snuffler file with a version header")
     lexer = shlex.shlex(text, posix=True)
@@ -118,15 +119,18 @@ def _snuffler_point(text: str, version: str | None, channel: str) -> str:
     date, clock, kind, trace = fields[base:base + 4]
     if re.fullmatch(r"[+-]?[0-9]+", kind) is None:
         raise ValueError("Expected an integer Snuffler marker kind")
-    if trace != channel or any(character in trace for character in ",*?[]"):
-        raise ValueError(f"Expected exactly the assigned trace ID {channel}")
+    if not trace or trace == "None" or trace not in channels or any(character in trace for character in ",*?[]"):
+        assigned = " or ".join(channels)
+        raise ValueError(f"Expected exactly one assigned trace ID ({assigned})")
     if phase:
         _check_phase_metadata(fields[5:])
-    return f"{date} {clock}"
+    return f"{date} {clock}", trace
 
 
-def _read_markers(path: Path, receiver: Receiver) -> _MarkerFile:
-    source = f"{receiver.role.capitalize()} marker file {path.name}"
+def _read_markers(path: Path, receivers: tuple[Receiver, ...]) -> tuple[_MarkerFile, ...]:
+    combined = len(receivers) == 2
+    label = "Combined" if combined else receivers[0].role.capitalize()
+    source = f"{label} marker file {path.name}"
     if not path.is_file():
         raise MarkerImportError(f"{source}: choose an existing file")
     contents = path.read_bytes()
@@ -138,15 +142,16 @@ def _read_markers(path: Path, receiver: Receiver) -> _MarkerFile:
 
     version = None
     native = None
-    timestamps: list[str] = []
-    seen: set[int] = set()
+    channels = tuple(receiver.channel for receiver in receivers)
+    timestamps: dict[str, list[str]] = {channel: [] for channel in channels}
+    seen: dict[str, set[int]] = {channel: set() for channel in channels}
     for line, value in enumerate(io.StringIO(text, newline=None), start=1):
         value = value.strip()
         try:
             if "\0" in value:
                 raise ValueError("Marker rows cannot contain null characters")
             if value.startswith(_NATIVE_HEADER):
-                if version is not None or timestamps:
+                if version is not None or native is not None:
                     raise ValueError("Place the Snuffler version header before the marker rows")
                 version = value.removeprefix(_NATIVE_HEADER).strip()
                 if version not in _PHASE_POINT_FIELDS:
@@ -154,20 +159,25 @@ def _read_markers(path: Path, receiver: Receiver) -> _MarkerFile:
             if not value or value.startswith("#"):
                 continue
             native_row = len(value.split()) > 2 or value.startswith(("event:", "phase:"))
+            if combined and not native_row:
+                raise ValueError("Use native Snuffler point rows with assigned trace IDs throughout a combined file")
             if native is not None and native != native_row:
                 raise ValueError("Use timestamp-only rows or native Snuffler point rows throughout one file")
             native = native_row
-            candidate = _snuffler_point(value, version, receiver.channel) if native_row else value
+            candidate, channel = _snuffler_point(value, version, channels) if native_row else (value, channels[0])
             timestamp, instant = _timestamp(candidate)
-            if instant in seen:
-                raise ValueError("Found a duplicate timestamp in this receiver's markers")
-            timestamps.append(timestamp)
-            seen.add(instant)
+            if instant in seen[channel]:
+                raise ValueError(f"Found a duplicate timestamp for trace ID {channel}")
+            timestamps[channel].append(timestamp)
+            seen[channel].add(instant)
         except ValueError as error:
             raise MarkerImportError(f"{source}, line {line}: {error}") from error
-    if not timestamps:
-        raise MarkerImportError(f"{source}: no point markers found")
-    return _MarkerFile(path, sha256(contents).hexdigest(), tuple(timestamps))
+    for receiver in receivers:
+        if not timestamps[receiver.channel]:
+            role = f" for the {receiver.role} receiver ({receiver.channel})" if combined else ""
+            raise MarkerImportError(f"{source}: no point markers found{role}")
+    fingerprint = sha256(contents).hexdigest()
+    return tuple(_MarkerFile(path, fingerprint, tuple(timestamps[channel])) for channel in channels)
 
 
 def prepare_marker_import(
@@ -179,23 +189,39 @@ def prepare_marker_import(
     original_path, calibration_path = Path(original_path).absolute(), Path(calibration_path).absolute()
     if original_path.resolve() == calibration_path.resolve() or _same_file(original_path, calibration_path):
         raise MarkerImportError("Choose distinct marker files for the original and calibration receivers")
-    original = _read_markers(original_path, receivers[0])
-    calibration = _read_markers(calibration_path, receivers[1])
-    counts = len(original.timestamps), len(calibration.timestamps)
-    if counts[0] == counts[1]:
-        return MarkerImportPlan(original, calibration, receivers)
-    if not allow_clip_window:
-        raise MarkerImportError(
-            f"Both files must contain the same number of point markers (original: {counts[0]}, calibration: {counts[1]})"
-        )
-    return _prepare_clipped_import(original, calibration, catalog, receivers)
+    original, = _read_markers(original_path, (receivers[0],))
+    calibration, = _read_markers(calibration_path, (receivers[1],))
+    plan = MarkerImportPlan(original, calibration, receivers)
+    return _check_marker_counts(plan, catalog, allow_clip_window)
 
 
-def _prepare_clipped_import(
-    original: _MarkerFile, calibration: _MarkerFile, catalog: SourceCatalog, receivers: tuple[Receiver, Receiver],
+def prepare_combined_marker_import(
+    path: Path | str, catalog: SourceCatalog, history: ReviewHistory, *, allow_clip_window: bool = False,
 ) -> MarkerImportPlan:
+    """Split one native Snuffler file by pinned trace ID and propose pairs in per-receiver file order."""
+    receivers = _receiver_pair(catalog, history)
+    if receivers[0].channel == receivers[1].channel:
+        raise MarkerImportError("A combined marker file requires distinct assigned trace IDs")
+    original, calibration = _read_markers(Path(path).absolute(), receivers)
+    plan = MarkerImportPlan(original, calibration, receivers, combined=True)
+    return _check_marker_counts(plan, catalog, allow_clip_window)
+
+
+def _check_marker_counts(plan: MarkerImportPlan, catalog: SourceCatalog, allow_clip_window: bool) -> MarkerImportPlan:
+    counts = len(plan.original.timestamps), len(plan.calibration.timestamps)
+    if counts[0] == counts[1]:
+        return plan
+    if not allow_clip_window:
+        label = "receivers" if plan.combined else "files"
+        raise MarkerImportError(
+            f"Both {label} must have the same number of point markers (original: {counts[0]}, calibration: {counts[1]})"
+        )
+    return _prepare_clipped_import(plan, catalog)
+
+
+def _prepare_clipped_import(plan: MarkerImportPlan, catalog: SourceCatalog) -> MarkerImportPlan:
     bounds = []
-    for receiver in receivers:
+    for receiver in plan.receivers:
         segments = [
             segment for segment in catalog.segments
             if (segment.source_hash, segment.channel) == (receiver.source_hash, receiver.channel)
@@ -207,29 +233,31 @@ def _prepare_clipped_import(
         raise MarkerImportError("The recordings have no shared time window for aligning the unequal marker lists")
 
     # Keep internal gaps visible as unresolved picks. This step only omits rows outside the shared bounds.
+    original, calibration = plan.original, plan.calibration
     original_times = tuple(stamp for stamp in original.timestamps if start <= utc_ns(stamp) <= end)
     calibration_times = tuple(stamp for stamp in calibration.timestamps if start <= utc_ns(stamp) <= end)
     if not original_times or len(original_times) != len(calibration_times):
         raise MarkerImportError(
             "The shared recording window needs the same nonzero number of point markers per receiver "
-            f"(original: {len(original_times)}, calibration: {len(calibration_times)})"
+            f"(original: {len(original_times)}, calibration: {len(calibration_times)}). "
+            "Check for missing or extra picks, or import a paired CSV with unmatched rows."
         )
     excluded = len(original.timestamps) - len(original_times), len(calibration.timestamps) - len(calibration_times)
-    return MarkerImportPlan(
-        replace(original, timestamps=original_times), replace(calibration, timestamps=calibration_times),
-        receivers, excluded,
+    return replace(
+        plan, original=replace(original, timestamps=original_times),
+        calibration=replace(calibration, timestamps=calibration_times), excluded_outside_window=excluded,
     )
 
 
 def _check_marker_paths(destination: Path, plan: MarkerImportPlan) -> None:
     resolved = destination.resolve()
-    markers = (plan.original, plan.calibration)
+    markers = (plan.original,) if plan.combined else (plan.original, plan.calibration)
     for marker in markers:
         if resolved == marker.path.resolve() or _same_file(destination, marker.path):
             raise MarkerImportError("Choose a CSV destination outside the marker inputs")
         if not marker.path.is_file() or _file_sha256(marker.path) != marker.fingerprint:
             raise MarkerImportError(f"Marker file {marker.path.name} changed after validation. Open it again")
-    if _same_file(plan.original_path, plan.calibration_path):
+    if not plan.combined and _same_file(plan.original_path, plan.calibration_path):
         raise MarkerImportError("Choose distinct marker files for the original and calibration receivers")
     if destination.is_file() and _file_sha256(destination) in {marker.fingerprint for marker in markers}:
         raise MarkerImportError("Choose a CSV destination outside the marker inputs")

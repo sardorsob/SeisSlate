@@ -36,12 +36,20 @@ Two receiver recordings supply waveforms and sample times. SeisSlate adjusts the
 
 ### Import existing marker text
 
-1. Open both MiniSEED recordings, then choose **Analyze… → Import marker text…**. Select the Original receiver's pick file and then the Calibration receiver's file. The importer accepts channel-bound Snuffler 0.2 or 0.3 point markers and text lists with one timestamp per line. It checks the file contents, so a `.txt` extension is fine. [Snuffler marker format](https://pyrocko.org/docs/current/formats/snuffler_markers.html)
-2. Check that times without an offset are UTC. If the files have different pick counts, SeisSlate checks whether the lists have equal counts within the open recordings’ shared time span. If so, review the retained and excluded counts before continuing. Picks inside that span stay available for review even if they fall in a recording gap. Check that both lists contain the same strikes in the same order. SeisSlate assigns labels such as `B01` and leaves every proposed pairing ambiguous. A blow ID labels one strike and its two receiver picks.
-3. Save the generated picks CSV. The preview overlays the imported arrival times on the left waveforms. Choose **Apply** to keep the arrivals. A timestamp between samples stays visible for review. To assign a source sample, mark a point on the receiver track, choose **Use point** and confirm any proposed snap.
-4. Confirm each same-strike pair with **Pair status…** and enter both **Distances…** in metres. Apply each change. **Analyze… → Show paired review** opens the table and fit panel. A plotted fit requires enough eligible pairs with resolved samples and distance measurements. To enter geometry in bulk, cancel the preview, fill out the generated CSV and import it when ready.
+Open both MiniSEED recordings and choose **Analyze…**. Pick the import option that matches how you saved the arrivals.
 
-Keep the original marker text files and the generated CSV with the recordings. The conversion imports arrival times and checks trace IDs in Snuffler files. Phase labels, event links and uncertainty stay in the original text. The session records the generated CSV's fingerprint and row numbers. A pick that cannot be mapped to an exact waveform sample remains unresolved. Fix mismatched lists or unsupported rows in the original pick workflow before trying the import again.
+| What you have | What to choose |
+| --- | --- |
+| One Snuffler file with both receivers | **Import combined markers…**. Each point must name exactly one of the two trace IDs shown in the review. SeisSlate separates the points by trace ID and keeps the file order within each receiver. |
+| One file per receiver | **Import marker text…**. Select Original first, then Calibration. Each file can contain Snuffler points or a list of timestamps, one per line. For plain timestamps, check the receiver assignment carefully because the file has no trace IDs. |
+
+SeisSlate reads [Snuffler 0.2 and 0.3 point markers](https://pyrocko.org/docs/current/formats/snuffler_markers.html), including phase picks. The combined file chooser shows **All files** by default, so files without extensions are visible. Keep the source files. Phase labels, event links and uncertainty stay in them. The review records the generated CSV’s fingerprint and row numbers.
+
+1. **Check the proposed pairs.** Verify the channel IDs and confirm that times without an offset are UTC. If the counts differ, SeisSlate checks for equal nonzero counts within the recordings’ shared time span. Review the omitted counts. Picks in gaps inside that span stay unresolved. If the counts still differ, check for extra or missing marks. A [paired CSV](#import-paired-picks-from-a-csv) lets you record an unmatched arrival with the other pick left blank.
+2. **Check strike order.** Continue only if each receiver lists the same strikes in the same order. The first retained pick from each receiver forms the proposed pair `B01`. Equal counts alone cannot establish a match. Each proposed pair starts as ambiguous with blank distances.
+3. **Save the generated CSV** separately from the inputs. Inspect the marker overlays on the waveforms, then choose **Apply** to populate the table. To add geometry in bulk, cancel the preview, edit the generated CSV and import it into the fresh review.
+4. **Choose Analyze… → Review next issue** to jump to a blow that needs attention. Verify a shared strike with **Pair status…**. For a pick between samples, mark a point on the receiver track and choose **Use point**. Inspect any proposed snap before accepting it. Enter both **Distances…** in metres. Apply each change.
+5. **Choose Analyze… → Show paired review** to see the table and fit plot. The line requires at least two eligible pairs with distinct signed arrival time differences. A numerical fit alone does not establish field velocity.
 
 ### Import paired picks from a CSV
 

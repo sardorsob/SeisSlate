@@ -38,6 +38,7 @@ from .sources import NS_PER_SECOND, SampleRef, SampleSpan, Segment, SourceCatalo
 
 ROLES: tuple[Role, Role] = ("original", "calibration")
 MINISEED_FILTER = "MiniSEED (*.mseed *.miniseed *.seed *.ms *.MSD);;All files (*)"
+MARKER_FILES = "Marker text (*.txt *.markers)"
 SESSION_FILTER = "SeisSlate review (*.json)"
 NOT_AVAILABLE = "—"
 MIN_WAVEFORM_VIEW_S = 0.05
@@ -171,6 +172,8 @@ class Workbench(qc.QObject):
         self.import_paired_action.triggered.connect(self.wrap(self.import_picks_csv))
         self.import_marker_action = file_menu.addAction("Import marker text…")
         self.import_marker_action.triggered.connect(self.wrap(self.import_marker_text))
+        self.import_combined_action = file_menu.addAction("Import combined markers…")
+        self.import_combined_action.triggered.connect(self.wrap(self.import_combined_markers))
         self.paired_template_action = file_menu.addAction("Save picks template…")
         self.paired_template_action.triggered.connect(self.wrap(self.save_picks_template))
         self.open_pair_action.setShortcut(qg.QKeySequence.Open)
@@ -879,6 +882,10 @@ class Workbench(qc.QObject):
             details, choices = self.paired_analysis_actions()
             dialog.setInformativeText("\n\n".join(details))
         buttons = {dialog.addButton(label, qw.QMessageBox.ActionRole): show for label, show in choices}
+        if self.import_combined_action.isEnabled():
+            button_box = dialog.findChild(qw.QDialogButtonBox)
+            if button_box is not None:
+                button_box.setOrientation(qc.Qt.Vertical)
         dialog.exec_()
         chosen = buttons.get(dialog.clickedButton())
         dialog.deleteLater()
@@ -916,24 +923,64 @@ class Workbench(qc.QObject):
             return details, [("Return to preview", lambda: self._focus_review(0, self.buttons["apply"]))]
         choices = [("Show paired review", self._show_paired_analysis)]
         if not fit.observations:
-            details.append(
-                "No observations have been entered. Import existing picks, or choose Add blow… to label "
-                "one strike and pick its two arrivals. Apply to keep your changes."
-            )
+            details = [
+                "No observations. To enter picks manually, add a blow and mark a point on each receiver. "
+                "Choose Use point, then Apply.",
+                "Imported reference curves unavailable for this review.",
+            ]
             choices.append(("Add blow…", self._add_analysis_blow))
             if self.import_paired_action.isEnabled():
+                details.insert(1, "For one Snuffler file with both receivers, choose Import combined markers. "
+                               "For two marker files, choose Import marker text. For a paired CSV, choose Import picks CSV.")
+                choices.append((self.import_combined_action.text(), self.import_combined_action.trigger))
                 choices.append((self.import_marker_action.text(), self.import_marker_action.trigger))
                 choices.append((self.import_paired_action.text(), self.import_paired_action.trigger))
-        if fit.slope_m_per_s is None:
-            if not self.state().blows or any(
-                pick.reviewed_ref is None for blow in self.state().blows for pick in (blow.original, blow.calibration)
-            ):
-                details.append("For a missing arrival, mark a point on its receiver track and choose Use point, then Apply.")
+            elif self.history.can_redo:
+                details.append("Redo to restore the next revision, or open a fresh pair to import picks.")
+            else:
+                details.append("Open a fresh pair to import picks.")
+            return details, choices
+        issue = next((row for row in fit.observations if row.requested_included and row.status != "valid"), None)
+        if issue is not None:
+            control, role, guidance = self._fit_issue(self.state().blow(issue.blow_id), issue.status)
+            details.append(f"{issue.blow_id} · {guidance} Apply to keep any edits.")
+            choices.append(("Review next issue", lambda: self._review_fit_issue(issue.blow_id, control, role)))
+        elif fit.slope_m_per_s is None:
             details.append(
-                "Check that both picks belong to the same strike. Set Pair status… and Distances…, then "
-                "Toggle fit inclusion as needed. Apply after each change. Inspect the blow table for what is missing."
+                "For a blow you want to fit, mark missing arrivals with Use point, confirm Pair status, and enter "
+                "both Distances. Choose Toggle fit inclusion if needed. Apply after each edit."
             )
         return details, choices
+
+    def _fit_issue(self, blow: Blow, status: str) -> tuple[str, Role | None, str]:
+        if blow.pair_status != "confirmed":
+            return "pairing", None, "Check that both arrivals belong to the same strike before confirming Pair status."
+        if status == "invalid_geometry":
+            return "geometry", None, "Enter both distances in metres. They must be finite and nonnegative."
+        role = self._fit_issue_roles(blow)[0]
+        if status == "masked":
+            return ("restore", role, f"The {role.capitalize()} arrival is in a masked interval. "
+                    "Review the mask or choose a different sample.")
+        pick = getattr(blow, role)
+        problem = "has no valid selected sample"
+        if pick.reviewed_ref is None:
+            if pick.imported_ns is None:
+                problem = "is missing"
+            else:
+                receiver = self.receivers[role]
+                lookup = self.catalog.lookup(receiver.channel, pick.imported_ns, source_hash=receiver.source_hash or None)
+                problem = {
+                    "gap": "is in a recording gap or outside coverage",
+                    "off_grid": "is between samples",
+                    "ambiguous": "has ambiguous recording coverage",
+                }.get(lookup.status, problem)
+        return ("point", role, f"The {role.capitalize()} arrival {problem}. "
+                "Mark a point on its waveform and choose Use point.")
+
+    def _review_fit_issue(self, blow_id: str, control: str, role: Role | None):
+        self.window.tabs.setCurrentWidget(self.window.pile_viewer)
+        self.select_blow(blow_id, role=role)
+        self._focus_review(0, self.buttons[control])
 
     def import_picks_csv(self):
         if self._active is None or not can_import_paired_csv(self.history):
@@ -943,30 +990,49 @@ class Workbench(qc.QObject):
             self._preview_picks_file(name)
 
     def import_marker_text(self):
-        from .marker_import import prepare_marker_import, write_marker_import_csv
+        from .marker_import import prepare_marker_import
 
         if self._active is None or not can_import_paired_csv(self.history):
             raise ValueError("Open a fresh receiver pair before importing marker text.")
-        marker_filter = "Marker text (*.txt *.markers);;All files (*)"
         paths = []
         for role in ROLES:
             channel = self.receivers[role].channel
             name, _ = qw.QFileDialog.getOpenFileName(
-                self.window, f"Open {role} picks for {channel}", "", marker_filter,
+                self.window, f"Open {role} picks for {channel}", "", f"{MARKER_FILES};;All files (*)",
             )
             if not name:
                 return
             paths.append(name)
         original, calibration = paths
         plan = prepare_marker_import(original, calibration, self.catalog, self.history, allow_clip_window=True)
+        self._review_marker_import(plan)
+
+    def import_combined_markers(self):
+        from .marker_import import prepare_combined_marker_import
+
+        if self._active is None or not can_import_paired_csv(self.history):
+            raise ValueError("Open a fresh receiver pair before importing combined markers.")
+        name, _ = qw.QFileDialog.getOpenFileName(
+            self.window, "Open combined Snuffler markers", "", f"All files (*);;{MARKER_FILES}",
+        )
+        if name:
+            plan = prepare_combined_marker_import(name, self.catalog, self.history, allow_clip_window=True)
+            self._review_marker_import(plan)
+
+    def _review_marker_import(self, plan):
+        from .marker_import import write_marker_import_csv
+
         dialog = qw.QMessageBox(self.window)
         dialog.setWindowTitle("Review marker pairing")
         dialog.setTextFormat(qc.Qt.PlainText)
-        dialog.setText(
-            f"Original ({self.receivers['original'].channel}): {Path(original).name}\n"
-            f"Calibration ({self.receivers['calibration'].channel}): {Path(calibration).name}"
-        )
-        count_summary = f"The files contain {plan.pair_count} pick(s) per receiver."
+        original = f"Original ({self.receivers['original'].channel})"
+        calibration = f"Calibration ({self.receivers['calibration'].channel})"
+        if plan.combined:
+            dialog.setText(f"{plan.original_path.name}\n{original}\n{calibration}")
+            count_summary = f"The file contains {plan.pair_count} pick(s) per receiver. No picks omitted."
+        else:
+            dialog.setText(f"{original}: {plan.original_path.name}\n{calibration}: {plan.calibration_path.name}")
+            count_summary = f"The files contain {plan.pair_count} pick(s) per receiver."
         if any(plan.excluded_outside_window):
             orig_excluded, cal_excluded = plan.excluded_outside_window
             count_summary = (
@@ -974,8 +1040,8 @@ class Workbench(qc.QObject):
                 f"The proposed CSV omits {orig_excluded} Original and {cal_excluded} Calibration picks outside this window."
             )
         dialog.setInformativeText(
-            f"{count_summary} Continue if the retained picks list the same strikes "
-            "in the same order and times without an offset are UTC. Each pairing stays ambiguous "
+            f"{count_summary} Continue if the retained picks list the same strikes in the same order "
+            "within each channel. Times without an offset are UTC. Each pairing stays ambiguous "
             "until you confirm it, and distances are left blank. Save the generated picks CSV to continue."
         )
         dialog.setStandardButtons(qw.QMessageBox.Yes | qw.QMessageBox.Cancel)
@@ -1028,8 +1094,9 @@ class Workbench(qc.QObject):
         self.review_dock.show()
         self.review_dock.raise_()
         self.review_tabs.setCurrentIndex(index)
-        if index == self.rms_tab and self.rms_panel.isAncestorOf(control):
-            self.rms_panel.ensureWidgetVisible(control)
+        panel = self.review_tabs.widget(index)
+        if isinstance(panel, qw.QScrollArea) and panel.isAncestorOf(control):
+            panel.ensureWidgetVisible(control)
         control.setFocus()
 
     def _show_paired_analysis(self):
@@ -1507,8 +1574,8 @@ class Workbench(qc.QObject):
         axes = self.axes
         axes.clear()
         axes.set_axis_on()
-        axes.set_xlabel("Arrival time difference (ms) · Original − Calibration")
-        axes.set_ylabel("Distance difference (m)")
+        axes.set_xlabel("Arrival lag (ms) · Original − Calibration")
+        axes.set_ylabel("Distance\ndifference (m)")
         axes.spines[["top", "right"]].set_visible(False)
         axes.grid(axis="y", color="#e2e8f0", linewidth=0.8)
         self.plot_points = None
@@ -1765,6 +1832,7 @@ class Workbench(qc.QObject):
         paired = self._active is not None and self.history.current.state.pinned_pair is not None
         self.import_paired_action.setEnabled(paired and can_import_paired_csv(self.history))
         self.import_marker_action.setEnabled(self.import_paired_action.isEnabled())
+        self.import_combined_action.setEnabled(self.import_paired_action.isEnabled())
         self.paired_template_action.setEnabled(paired and self.history.draft is None)
         if self._active is None:
             for button in self.buttons.values():

@@ -101,7 +101,9 @@ class WorkbenchTest(TestCase):
             wb.fit_toggle.setChecked(False)
             _, end = wb.viewer.get_time_range()
             wb.viewer.set_time_range(end + 10, end + 20)
-            self.inspect_analysis(wb, "Show paired review", "1 incomplete", "At least two valid included pairs")
+            choices = self.inspect_analysis(wb, "Show paired review", "1 incomplete", "At least two valid included pairs",
+                                            "Use point", "Toggle fit inclusion")
+            self.assertNotIn("Review next issue", choices)
             start, end = wb.viewer.get_time_range()
             self.assertLess(start, 946684800)
             self.assertGreater(end, 946684802.999)
@@ -207,6 +209,54 @@ class WorkbenchTest(TestCase):
 
         launch_workbench(check=exercise)
 
+    def test_analyze_guides_requested_issues_with_a_partial_fit(self):
+        from dataclasses import replace
+
+        from seisslate.example import load_example
+        from seisslate.review import Pick, ReviewHistory
+        from seisslate.sources import SampleSpan, utc_ns
+        from seisslate.ui import launch_workbench
+
+        catalog, history = load_example()
+        state = history.current.state
+        first, second, third = state.blows[:3]
+        omitted = replace(first, blow_id="omit", included=False, pair_status="unmatched", pair_reason="Omitted")
+        cal_ref = third.calibration.reviewed_ref
+        assert cal_ref is not None
+        masked = SampleSpan(cal_ref.segment_id, cal_ref.sample_index, cal_ref.sample_index + 1)
+        off_grid = Pick(utc_ns("2000-01-01T00:00:00.880500Z"))
+        gap = Pick(utc_ns("2000-01-01T00:00:02.165Z"))
+        cases = (
+            (replace(third, pair_status="ambiguous", pair_reason="Check strike"), (), "pairing", None, "same strike"),
+            (replace(third, calibration=Pick(None)), (), "point", "calibration", "arrival is missing"),
+            (replace(third, calibration=off_grid), (), "point", "calibration", "between samples"),
+            (replace(third, original=gap), (), "point", "original", "recording gap"),
+            (third, (masked,), "restore", "calibration", "masked interval"),
+            (replace(third, distance_original_m=None), (), "geometry", None, "both distances"),
+        )
+
+        def exercise(wb):
+            for blow, masks, button, role, explanation in cases:
+                with self.subTest(explanation=explanation):
+                    history = ReviewHistory(replace(state, blows=(omitted, first, second, blow), masks=masks))
+                    wb.set_session(catalog, history)
+                    applied = history.current
+                    self.assertEqual(wb.selected_blow_id, "omit")
+                    self.inspect_analysis(wb, "Review next issue", "2 usable", "500.00 m/s", "B03", explanation)
+                    self.assertEqual(wb.selected_blow_id, "B03")
+                    self.assertEqual(wb.review_tabs.currentIndex(), 0)
+                    self.assertIs(wb.window.focusWidget(), wb.buttons[button])
+                    if role:
+                        self.assertEqual(wb.role.currentData(), role)
+                    start, stop = wb.viewer.get_time_range()
+                    self.assertGreater(stop, 946_684_800.91)
+                    self.assertLess(start, 946_684_800.91)
+                    self.assertLess(stop - start, 1.5)
+                    self.assertIs(history.current, applied)
+                    self.assertIsNone(history.draft)
+
+        launch_workbench(check=exercise)
+
     def test_compact_window_keeps_waveform_and_paired_actions_usable(self):
         from PyQt5.QtCore import Qt
         from PyQt5.QtTest import QTest
@@ -238,6 +288,21 @@ class WorkbenchTest(TestCase):
             wb.fit_toggle.setFocus()
             QTest.keyClick(wb.fit_toggle, Qt.Key_Space)
             self.assertTrue(wb.canvas.isVisible())
+            wb.canvas.setFixedHeight(175)
+            QApplication.processEvents()
+            wb.canvas.draw()
+            self.assertEqual(wb.canvas.height(), 175)
+            self.assertIn("(ms)", wb.axes.get_xlabel())
+            self.assertIn("Original − Calibration", wb.axes.get_xlabel())
+            self.assertIn("(m)", wb.axes.get_ylabel())
+            legend = wb.axes.get_legend()
+            self.assertEqual([label.get_text() for label in legend.get_texts()],
+                             ["Imported all", "Imported strict", "Reviewed"])
+            renderer = wb.canvas.get_renderer()
+            for label in (wb.axes.xaxis.label, wb.axes.yaxis.label, legend):
+                bounds = label.get_window_extent(renderer)
+                self.assertTrue(wb.fig.bbox.contains(bounds.x0, bounds.y0), bounds)
+                self.assertTrue(wb.fig.bbox.contains(bounds.x1, bounds.y1), bounds)
             QTest.keyClick(wb.fit_toggle, Qt.Key_Space)
             self.assertFalse(wb.canvas.isVisible())
             wb.buttons["later"].setFocus()
