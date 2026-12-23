@@ -1,5 +1,6 @@
 """Exercise asynchronous hammer review on local synthetic waveforms."""
 
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 import sys
@@ -65,6 +66,7 @@ class HammerWorkbenchTest(TestCase):
 
     def test_analyze_file_inspect_reject_preview_apply_undo_and_reopen(self):
         from PyQt5.QtCore import Qt, QTimer
+        from PyQt5.QtTest import QTest
         from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
         from seisslate.ui import launch_workbench
@@ -107,7 +109,11 @@ class HammerWorkbenchTest(TestCase):
                 return wb.hammer_review.panel
 
             with patch("seisslate.hammer_view.scan_hammer", side_effect=scan):
+                original_minimum = wb.review_tabs.minimumHeight()
                 panel = show_results(analyze=True)
+                QTest.qWait(40)
+                self.assertLessEqual(panel.raw.canvas.geometry().bottom(), panel.raw.height() - 1)
+                self.assertLessEqual(wb.window.height(), max(768, wb.window.minimumSizeHint().height()))
                 self.assertNotEqual(requests[0][0], main_thread)
                 self.assertEqual(requests[0][1:], (proposal_set.start_ns, proposal_set.stop_ns))
                 self.assertEqual(panel.table.item(0, 2).text(), "Edge trigger")
@@ -119,6 +125,7 @@ class HammerWorkbenchTest(TestCase):
                 self.assertEqual(panel.table.rowCount(), 3)
                 self.assertIsNone(wb.history.draft)
                 panel.close()
+                self.assertEqual(wb.review_tabs.minimumHeight(), original_minimum)
                 self.assertIsNone(wb.hammer_review.panel)
                 self.assertEqual(wb.state(), self.state)
 
@@ -193,6 +200,49 @@ class HammerWorkbenchTest(TestCase):
             self.assertEqual(wb.state().blow("B01"), updated)
 
         launch_workbench(initial=(self.catalog, self.history), check=exercise)
+
+    def test_comparison_follows_highlighted_proposal_and_selected_blow(self):
+        from PyQt5.QtCore import Qt
+
+        from seisslate.review import Blow, Pick, ReviewHistory
+        from seisslate.ui import launch_workbench
+
+        a, _ = self.catalog.segments
+        result = self.proposals()
+        calibration = result.calibration[0]
+        before = replace(self.state, blows=(
+            Blow("B01", Pick(a.time_ns(2600) + 3_250_001), Pick(None), None, None, included=False),
+            Blow("B02", Pick(a.time_ns(2597), a.ref(2597), a.ref(2597)),
+                 Pick(calibration.utc_ns, calibration.ref, calibration.ref), None, None, included=False),
+        ))
+        history = ReviewHistory(before)
+
+        def exercise(wb):
+            with patch("seisslate.hammer_view.scan_hammer", return_value=result):
+                wb.hammer_action.trigger()
+                self.wait_for(wb, lambda: wb.hammer_review.panel is not None)
+            panel = wb.hammer_review.panel
+            panel.table.setCurrentCell(1, 1)
+            self.assertIn("B01 · Original onset 3.250001 ms earlier than imported UTC (off grid)", panel.notice.text())
+            panel.table.setCurrentCell(2, 1)
+            self.assertNotIn("Calibration onset", panel.notice.text())
+            wb.select_blow("B02", zoom=False)
+            self.assertIn("B02 · Calibration onset matches current sample", panel.notice.text())
+            panel.table.setCurrentCell(1, 1)
+            self.assertIn("B02 · Original onset 3 ms later than current sample", panel.notice.text())
+            panel.table.setCurrentCell(0, 1)
+            self.assertNotIn("Original onset", panel.notice.text())
+            self.assertEqual(wb.state(), before)
+            self.assertIsNone(history.draft)
+
+            panel.table.item(2, 0).setCheckState(Qt.Checked)
+            panel.update_button.click()
+            panel.table.setCurrentCell(1, 1)
+            self.assertIn("onset is already in use", panel.notice.text())
+            self.assertIsNone(history.draft)
+            panel.close()
+
+        launch_workbench(initial=(self.catalog, history), check=exercise)
 
     def test_cancel_and_discard_stale_result_after_revision_or_session_change(self):
         from PyQt5.QtWidgets import QPushButton

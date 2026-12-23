@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING
 
 from PyQt5 import QtCore as qc, QtWidgets as qw
 
-from .hammer import HammerScan, Suggestion, scan_hammer, use_suggestions
+from .hammer import HammerScan, Suggestion, scan_hammer, suggestion_difference, use_suggestions
+from .marker_import import format_marker_lag
 from .raw_view import RawView, _utc
 from .review import ReviewState, Revision
 from .sources import NS_PER_SECOND, SampleSpan, SourceCatalog
@@ -53,9 +54,14 @@ class _Suggestions(qw.QDockWidget):
         panel = qw.QWidget()
         self.setWidget(panel)
         layout = qw.QVBoxLayout(panel)
-        self.notice = qw.QLabel(f"Scanned {_interval(scan)} UTC. Select a row to inspect it. Check one onset per receiver.")
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
+        self.notice = qw.QLabel()
         self.notice.setTextFormat(qc.Qt.TextFormat.PlainText)
         self.notice.setWordWrap(True)
+        # Reserve both lines before Qt sizes the splitter on smaller screens.
+        self.notice.setMinimumHeight(2 * self.notice.fontMetrics().lineSpacing())
+        self._stage_error = ""
         layout.addWidget(self.notice)
         views = qw.QSplitter(qc.Qt.Orientation.Horizontal)
         layout.addWidget(views, 1)
@@ -72,6 +78,7 @@ class _Suggestions(qw.QDockWidget):
         horizontal.setSectionResizeMode(qw.QHeaderView.ResizeToContents)
         views.addWidget(self.table)
         self.raw = RawView()
+        self.raw.canvas.setMinimumHeight(140)
         self.raw.setAccessibleName("Raw hammer waveform")
         sample_row = self.raw.sample_control.parentWidget()
         assert sample_row is not None
@@ -127,6 +134,7 @@ class _Suggestions(qw.QDockWidget):
         return item
 
     def check_onset(self, item: qw.QTableWidgetItem) -> None:
+        self._stage_error = ""
         if item.column() == 0 and item.checkState() == qc.Qt.CheckState.Checked:
             role = self.proposals[item.row()].role
             with qc.QSignalBlocker(self.table):
@@ -136,13 +144,35 @@ class _Suggestions(qw.QDockWidget):
         self.update_controls()
 
     def update_controls(self) -> None:
-        blow_id = self.review.workbench.selected_blow_id
+        wb = self.review.workbench
+        blow_id = wb.selected_blow_id
+        row = self.table.currentRow()
         selected = bool(self.checked())
-        self.reject_button.setEnabled(self.table.currentRow() >= 0)
+        self.reject_button.setEnabled(row >= 0)
         self.new_button.setEnabled(selected)
         self.update_button.setText(f"Preview update to {blow_id}" if blow_id else "")
         self.update_button.setVisible(blow_id is not None)
         self.update_button.setEnabled(selected and blow_id is not None)
+        if not self.proposals:
+            self.notice.setText("All suggestions rejected.")
+            return
+
+        detail = "Select a row to inspect it. Check one onset per receiver."
+        if blow_id is not None and 0 <= row < len(self.proposals):
+            proposal = self.proposals[row]
+            comparison = suggestion_difference(wb.catalog, wb.state(), blow_id, proposal)
+            if comparison is not None:
+                delta, reference = comparison
+                relation = f"matches {reference}"
+                if delta:
+                    direction = "later" if delta > 0 else "earlier"
+                    relation = f"{format_marker_lag(abs(delta))} ms {direction} than {reference}"
+                detail = f"{blow_id} · {proposal.role.capitalize()} onset {relation}."
+        self.notice.setText(f"Scanned {_interval(self.scan)} UTC. {self._stage_error or detail}")
+
+    def show_stage_error(self, error: ValueError) -> None:
+        self._stage_error = str(error)
+        self.update_controls()
 
     def inspect_row(self, row: int, *_: int) -> None:
         if 0 <= row < len(self.proposals):
@@ -157,9 +187,8 @@ class _Suggestions(qw.QDockWidget):
             with qc.QSignalBlocker(self.table):
                 del self.proposals[row]
                 self.table.removeRow(row)
+            self._stage_error = ""
             self.inspect_row(self.table.currentRow())
-            if not self.proposals:
-                self.notice.setText("All suggestions rejected.")
 
 
 class HammerReview(qc.QObject):
@@ -171,10 +200,20 @@ class HammerReview(qc.QObject):
         self._revision: Revision | None = None
         self._last_window: tuple[int, int] | None = None
         self._previous_corner: qc.Qt.DockWidgetArea | None = None
+        self._tab_minimum = workbench.review_tabs.minimumHeight()
+        workbench.review_tabs.currentChanged.connect(self._size_tabs)
         self._running = False
         # Keep the relay alive while a cancelled worker finishes in the shared pool.
         self._signals = _ScanSignals()
         self._signals.finished.connect(self._finished)
+
+    def _size_tabs(self) -> None:
+        # The hidden group tab otherwise forces the scrollable pick list to its full height.
+        tabs = self.workbench.review_tabs
+        compact = self.panel is not None and tabs.currentIndex() == 0
+        tabs.setMinimumHeight(tabs.tabBar().sizeHint().height() + self.workbench.table.minimumHeight()
+                              if compact else self._tab_minimum)
+        tabs.parentWidget().layout().activate()
 
     def _available(self) -> bool:
         wb = self.workbench
@@ -230,6 +269,7 @@ class HammerReview(qc.QObject):
         if panel is not None:
             window = self.workbench.window
             window.removeDockWidget(panel)
+            self._size_tabs()
             if self._previous_corner is not None:
                 window.setCorner(qc.Qt.Corner.BottomRightCorner, self._previous_corner)
                 self._previous_corner = None
@@ -271,13 +311,14 @@ class HammerReview(qc.QObject):
         else:
             self._last_window = outcome.start_ns, outcome.stop_ns
             self.panel = _Suggestions(self, outcome)
+            self._size_tabs()
             self.panel.dismissed.connect(self._dismiss)
             corner = qc.Qt.Corner.BottomRightCorner
             self._previous_corner = wb.window.corner(corner)
             wb.window.setCorner(corner, qc.Qt.DockWidgetArea.BottomDockWidgetArea)
             wb.window.addDockWidget(qc.Qt.DockWidgetArea.BottomDockWidgetArea, self.panel)
             self.panel.show()
-            wb.window.resizeDocks([self.panel], [min(320, wb.window.height() // 2)], qc.Qt.Orientation.Vertical)
+            wb.window.resizeDocks([self.panel], [min(250, wb.window.height() // 3)], qc.Qt.Orientation.Vertical)
             self.panel.table.setCurrentCell(0, 1)
             self.panel.table.setFocus()
         self.sync()
@@ -288,10 +329,8 @@ class HammerReview(qc.QObject):
         anchor = proposal.ref.sample_index if proposal.status == "onset" else segment.lower_bound(proposal.trigger_ns)
         first, stop = max(0, anchor - 150), min(segment.npts, anchor + 151)
         raw.show_span(segment, SampleSpan(segment.segment_id, first, stop), point=segment.ref(anchor))
-        raw.axes.set_xlabel("")
-        raw.canvas.draw_idle()
-        raw.span_label.setText(f"{segment.channel} · Sample {anchor}\n"
-                               f"Trigger {_utc(proposal.trigger_ns)}\nTime from span start (s)")
+        raw.span_label.setText(f"{segment.channel} · Sample {anchor}\nTrigger {_utc(proposal.trigger_ns)}")
+        raw._fit_labels()
         wb.window.tabs.setCurrentWidget(wb.window.pile_viewer)
         start_s = segment.time_ns(first) / NS_PER_SECOND
         stop_s = (segment.time_ns(stop) if stop < segment.npts else segment.stop_ns) / NS_PER_SECOND
@@ -319,6 +358,6 @@ class HammerReview(qc.QObject):
             wb.preview(state, f"{blow_id} · Classical hammer_picker.pick (defaults) · "
                        f"UTC scan {_interval(panel.scan)} · {picks}", use_edit_reason=False)
         except ValueError as error:
-            panel.notice.setText(str(error))
+            panel.show_stage_error(error)
             return
         wb._focus_review(0, wb.buttons["apply"])

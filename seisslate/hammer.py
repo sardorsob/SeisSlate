@@ -115,6 +115,36 @@ def scan_hammer(catalog: SourceCatalog, state: ReviewState, start_ns: int, stop_
     )
 
 
+def suggestion_difference(
+    catalog: SourceCatalog, state: ReviewState, blow_id: str, proposal: Suggestion,
+) -> tuple[int, str] | None:
+    """Compare an onset against the current sample or an untouched off-grid import."""
+    pair = state.pinned_pair
+    if proposal.status != "onset" or pair is None:
+        return None
+    receiver = next((receiver for receiver in pair if receiver.role == proposal.role), None)
+    if receiver is None or (proposal.ref.source_hash, proposal.ref.channel) != (receiver.source_hash, receiver.channel):
+        return None
+    blow = next((blow for blow in state.blows if blow.blow_id == blow_id), None)
+    if blow is None:
+        return None
+    pick: Pick = getattr(blow, proposal.role)
+    ref = pick.reviewed_ref
+    if ref is not None:
+        if (ref.source_hash, ref.channel) != (receiver.source_hash, receiver.channel) or state.is_masked(ref):
+            return None
+        try:
+            return proposal.utc_ns - catalog.time_ns(ref), "current sample"
+        except ValueError:
+            return None
+    if pick.original_ref is not None or pick.imported_ns is None:
+        return None
+    lookup = catalog.lookup(receiver.channel, pick.imported_ns, source_hash=receiver.source_hash)
+    if lookup.status != "off_grid" or any(state.is_masked(candidate) for candidate in lookup.candidates):
+        return None
+    return proposal.utc_ns - pick.imported_ns, "imported UTC (off grid)"
+
+
 def use_suggestions(
     catalog: SourceCatalog, state: ReviewState, blow_id: str, *, new: bool,
     original: Suggestion | None = None, calibration: Suggestion | None = None,

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from seisslate.evidence import PickDecision
-from seisslate.hammer import Suggestion, scan_hammer, use_suggestions
+from seisslate.hammer import Suggestion, scan_hammer, suggestion_difference, use_suggestions
 from seisslate.review import Blow, Pick, Receiver, ReviewHistory, ReviewState
 from seisslate.sources import SampleSpan, Segment, Source, SourceCatalog
 
@@ -163,6 +163,56 @@ class HammerTests(unittest.TestCase):
         self.assertEqual(changed.calibration, peer)
         self.assertEqual(changed.pair_status, "unmatched")
         self.assertTrue(changed.pair_reason)
+
+    def test_difference_prefers_reviewed_sample_and_keeps_fractional_import_offsets(self):
+        original_time = self.onset.utc_ns - MS // 4
+        calibration_time = self.other.utc_ns + 1
+        row = Blow("B1", Pick(original_time), Pick(calibration_time), None, None)
+        imported = replace(self.state, blows=(row,))
+        self.assertEqual(
+            suggestion_difference(self.catalog, imported, "B1", self.onset), (250_000, "imported UTC (off grid)"),
+        )
+        self.assertEqual(
+            suggestion_difference(self.catalog, imported, "B1", self.other), (-1, "imported UTC (off grid)"),
+        )
+        moved = replace(row, original=replace(row.original, reviewed_ref=self.a.ref(2602)))
+        reviewed = replace(self.state, blows=(moved,))
+        self.assertEqual(
+            suggestion_difference(self.catalog, reviewed, "B1", self.onset), (-2_000_000, "current sample"),
+        )
+
+    def test_difference_suppresses_missing_cleared_masked_ambiguous_and_wrong_source(self):
+        off_grid = self.onset.utc_ns + 1
+        row = Blow("B1", Pick(off_grid), Pick(None), None, None)
+        imported = replace(self.state, blows=(row,))
+        overlap = Segment(
+            self.a.source_hash, self.a.channel, "overlap", self.a.start_ns, self.a.sampling_rate_hz, self.a.data,
+        )
+        ambiguous = SourceCatalog((
+            replace(self.catalog.sources[0], segments=(self.a, overlap)), self.catalog.sources[1],
+        ))
+        for label, recs, state, proposal in (
+            ("missing", self.catalog, replace(imported, blows=(replace(row, original=Pick(None)),)), self.onset),
+            ("gap", self.catalog, replace(imported, blows=(replace(row, original=Pick(BASE - 1)),)), self.onset),
+            ("exact without reference", self.catalog,
+             replace(imported, blows=(replace(row, original=Pick(self.onset.utc_ns)),)), self.onset),
+            ("cleared", self.catalog,
+             replace(imported, blows=(replace(row, original=Pick(self.onset.utc_ns, self.onset.ref)),)), self.onset),
+            ("masked lower neighbor", self.catalog, replace(imported, masks=(SampleSpan("a", 2600, 2601),)), self.onset),
+            ("masked upper neighbor", self.catalog, replace(imported, masks=(SampleSpan("a", 2601, 2602),)), self.onset),
+            ("masked reviewed", self.catalog,
+             replace(imported, blows=(replace(row, original=Pick(off_grid, reviewed_ref=self.a.ref(2602))),),
+                     masks=(SampleSpan("a", 2602, 2603),)), self.onset),
+            ("wrong reviewed source", self.catalog,
+             replace(imported, blows=(replace(row, original=Pick(off_grid, reviewed_ref=self.other.ref)),)), self.onset),
+            ("ambiguous", ambiguous, imported, self.onset),
+            ("wrong proposal role", self.catalog, imported, replace(self.onset, role="calibration")),
+            ("diagnostic", self.catalog, imported, replace(self.onset, status="edge")),
+            ("missing pins", self.catalog, replace(imported, receivers=()), self.onset),
+        ):
+            with self.subTest(label=label):
+                self.assertIsNone(suggestion_difference(recs, state, "B1", proposal))
+        self.assertIsNone(suggestion_difference(self.catalog, imported, "absent", self.onset))
 
     def test_rejects_invalid_stale_duplicate_and_unchanged_choices(self):
         for change in (dict(role="calibration"), dict(ref=self.b.ref(2507)), dict(utc_ns=BASE),
