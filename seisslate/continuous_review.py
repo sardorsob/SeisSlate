@@ -203,17 +203,26 @@ def compare(inputs: Inputs, choice: Selection) -> Result:
     return Result((a, b), ratio, reason)
 
 
-def save(path: Path, inputs: Inputs, choice: Selection) -> None:
+def save(path: Path, inputs: Inputs, choice: Selection, *, masks: dict | None = None) -> None:
     snapshot = {"format": "seisslate-continuous-1", "sources": inputs.fingerprints(),
                 "selection": asdict(choice)}
+    if masks:
+        snapshot.update(format="seisslate-continuous-2", masks=masks)
     with path.open("x", encoding="utf-8") as handle:
         json.dump(snapshot, handle, allow_nan=False, indent=2)
 
 
 def restore(path: Path, inputs: Inputs) -> Selection:
+    choice, masks = restore_session(path, inputs)
+    if masks:
+        raise ValueError("Use restore_session to retain applied masks")
+    return choice
+
+
+def restore_session(path: Path, inputs: Inputs) -> tuple[Selection, dict]:
     """Only restore parameters. Never open a source path from an imported JSON file."""
     snapshot = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(snapshot, dict) or snapshot.get("format") != "seisslate-continuous-1"
+    if (not isinstance(snapshot, dict) or snapshot.get("format") not in ("seisslate-continuous-1", "seisslate-continuous-2")
             or snapshot.get("sources") != inputs.fingerprints()):
         raise ValueError("Sources do not match. Reopen the original data, StationXML and CSV.")
     try:
@@ -226,7 +235,10 @@ def restore(path: Path, inputs: Inputs) -> Selection:
             raise ValueError("Invalid comparison settings")
         utc(choice.a)
         utc(choice.b)
-        return choice
+        masks = snapshot.get("masks", {})
+        if not isinstance(masks, dict) or bool(masks) != (snapshot["format"] == "seisslate-continuous-2"):
+            raise ValueError("Invalid comparison mask state")
+        return choice, masks
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError("Invalid comparison settings") from exc
 
