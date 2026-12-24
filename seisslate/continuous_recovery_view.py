@@ -25,7 +25,7 @@ class RecoveryPanel(Panel):
     def _show_report(self, report: Recovery) -> None:
         headers = ("Window", "Noise", "Shape", "Peak (raw)", "Trials", "Hits", "Sham hits",
                    "Both hit", "Sham negatives", "Gains", "Gain %")
-        rows = [
+        rows: list[tuple[object, ...]] = [
             (r.window, r.noise, r.shape, r.peak, r.trials, r.hits, r.trials - r.eligible,
              r.paired_hits, r.eligible, r.gains, 100 * r.gains / r.eligible if r.eligible else None)
             for r in report.rows
