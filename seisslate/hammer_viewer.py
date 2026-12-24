@@ -137,7 +137,7 @@ class HammerComparisonDialog(qw.QDialog):
         layout.addWidget(views, 1)
         self.table = qw.QTableWidget(0, 5)
         self.table.setAccessibleName("Hammer comparison results")
-        self.table.setHorizontalHeaderLabels(("Result", "Receiver", "UTC time", "Blow", "Reference / offset"))
+        self.table.setHorizontalHeaderLabels(("UTC time", "Receiver", "Result", "Blow", "Reference / offset"))
         self.table.setSelectionBehavior(qw.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(qw.QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(qw.QAbstractItemView.NoEditTriggers)
@@ -146,8 +146,6 @@ class HammerComparisonDialog(qw.QDialog):
         assert vertical is not None and horizontal is not None
         vertical.hide()
         horizontal.setSectionResizeMode(qw.QHeaderView.ResizeToContents)
-        horizontal.moveSection(horizontal.visualIndex(2), 0)
-        horizontal.moveSection(horizontal.visualIndex(1), 1)
         views.addWidget(self.table)
 
         panel = qw.QWidget()
@@ -231,16 +229,19 @@ class HammerComparisonDialog(qw.QDialog):
                 if row.delta_ns is not None:
                     detail = f"{_signed_ms(row.delta_ns)} · {detail}"
                 utc = _utc(row.utc_ns)
-                values = (_status(row, self.rejected_proposals), row.role.capitalize(), _short_utc(utc),
+                values = (_short_utc(utc), row.role.capitalize(), _status(row, self.rejected_proposals),
                           row.blow_id or "—", detail or "—")
                 for column, value in enumerate(values):
                     cell = qw.QTableWidgetItem(value)
-                    if column == 2:
+                    if column == 0:
                         cell.setToolTip(utc)
                     self.table.setItem(index, column, cell)
             if self.visible_rows:
                 index = self.visible_rows.index(selected) if selected in self.visible_rows else 0
-                self.table.setCurrentCell(index, 2)
+                self.table.setCurrentCell(index, 0)
+        scrollbar = self.table.horizontalScrollBar()
+        assert scrollbar is not None
+        scrollbar.setValue(0)
         self.count.setText(f"{len(self.visible_rows)} of {len(self.rows)} results")
         self._inspect()
 

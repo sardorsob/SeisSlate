@@ -177,7 +177,7 @@ def _exercise_hammer(wb, report, workspace, selections):
     QApplication.processEvents()
     comparison = rescanned.comparison_dialog
     _require(comparison is not None and comparison.isVisible(), "Compare picks did not open after the rescan.")
-    matches = [tuple(comparison.table.item(row, column).text() for column in (0, 1, 3, 4))
+    matches = [tuple(comparison.table.item(row, column).text() for column in (2, 1, 3, 4))
                for row in range(comparison.table.rowCount())]
     _require(len(matches) == 2 and set(matches) == {
         ("Matched mark", role.capitalize(), blow.blow_id, "0 ms · current sample") for role in refs

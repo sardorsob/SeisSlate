@@ -89,7 +89,7 @@ class HammerComparisonViewerTest(TestCase):
             panel = self.scan(wb)
             dialog = self.compare(panel)
             self.assertEqual(dialog.table.rowCount(), 3)
-            self.assertTrue(dialog.table.item(0, 0).text().startswith("Missed mark"))
+            self.assertTrue(dialog.table.item(0, 2).text().startswith("Missed mark"))
             self.assertIn("off grid", dialog.table.item(0, 4).text())
             self.assertIn("Imported UTC (off grid)", dialog.detail.text())
             self.assertFalse(dialog.choose.isEnabled())
@@ -109,6 +109,8 @@ class HammerComparisonViewerTest(TestCase):
         launch_workbench(initial=(self.catalog, self.history), check=exercise)
 
     def test_filters_and_utc_search_limit_candidates_to_visible_rows(self):
+        from PyQt5.QtWidgets import QApplication
+
         from seisslate.ui import launch_workbench
 
         original, calibration = self.normal()
@@ -123,6 +125,7 @@ class HammerComparisonViewerTest(TestCase):
             scrollbar.setValue(scrollbar.maximum())
             self.assertGreater(scrollbar.value(), 0)
             dialog.receiver.setCurrentIndex(dialog.receiver.findData("calibration"))
+            QApplication.processEvents()
             self.assertEqual(dialog.table.rowCount(), 0)
             self.assertFalse(dialog.choose.isEnabled())
             self.assertEqual(scrollbar.value(), 0)
@@ -226,8 +229,8 @@ class HammerComparisonViewerTest(TestCase):
             self.assertIn("Weak candidate −100 ms", dialog.detail.text())
             self.assertIn("Suppressed alternative +20 ms", dialog.detail.text())
             dialog.mode.setCurrentIndex(dialog.mode.findData("alternatives"))
-            self.assertEqual(dialog.table.item(0, 2).text(), "22:13:23.020")
-            self.assertIn("2023-11-14T22:13:23.020000000Z", dialog.table.item(0, 2).toolTip())
+            self.assertEqual(dialog.table.item(0, 0).text(), "22:13:23.020")
+            self.assertIn("2023-11-14T22:13:23.020000000Z", dialog.table.item(0, 0).toolTip())
             self.assertIn("Nearest mark B02 −20 ms from onset", dialog.detail.text())
             self.assertIn("Contrast 12", dialog.detail.text())
             self.assertIn("Retained result", dialog.detail.text())
