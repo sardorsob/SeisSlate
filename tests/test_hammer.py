@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from obspy import Trace
 
 from seisslate.evidence import PickDecision
 from seisslate.hammer import Suggestion, scan_hammer, suggestion_difference, use_suggestions
@@ -55,14 +56,23 @@ class HammerTests(unittest.TestCase):
                 scan_hammer(self.catalog, self.state, BASE, BASE + 5000 * MS)
             return
         before = tuple(s.data.tobytes() for s in self.catalog.segments)
-        with patch.object(hammer_picker, "pick", wraps=hammer_picker.pick) as detector:
+        with patch.object(hammer_picker, "triggers", wraps=hammer_picker.triggers) as detector:
             result = scan_hammer(self.catalog, self.state, BASE + 500 * MS, BASE + 4500 * MS)
             self.assertEqual(detector.call_count, 2)
-        for choices, expected in ((result.original, self.onset), (result.calibration, self.other)):
+        for choices, expected, segment, start in (
+            (result.original, self.onset, self.a, 500), (result.calibration, self.other, self.b, 400),
+        ):
             choice, = choices
             self.assertEqual((choice.ref, choice.utc_ns, choice.status), (expected.ref, expected.utc_ns, "onset"))
             self.assertGreater(choice.contrast, 14)
             self.assertLess(abs(choice.trigger_ns - expected.utc_ns), 50 * MS)
+            trace = Trace(data=segment.data[start:start + 4000].copy(), header={"sampling_rate": 1000})
+            direct, = hammer_picker.pick(trace)
+            self.assertEqual(
+                (choice.ref, choice.utc_ns, choice.trigger_ns, choice.status, choice.contrast),
+                (segment.ref(start + direct.sample), segment.time_ns(start + direct.sample),
+                 segment.time_ns(start + direct.trigger), direct.status, direct.contrast),
+            )
         self.assertEqual(tuple(s.data.tobytes() for s in self.catalog.segments), before)
 
     def test_clips_to_shared_bounds_and_keeps_trigger_diagnostics_separate(self):

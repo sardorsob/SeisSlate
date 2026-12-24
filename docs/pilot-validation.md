@@ -39,14 +39,31 @@ Two receiver recordings supply waveforms and sample times. SeisSlate adjusts the
 Install the [optional hammer detector](../README.md#optional-hammer-detector). If you also have saved markers, import those first into a fresh review. You can then compare suggestions with an existing blow.
 
 1. Choose **Open pair…** and zoom to the interval of interest. Choose **Analyze… → Suggest picks…**. The scan uses the visible interval where both recordings overlap. It needs more than one second and at most one hour of continuous, unmasked, finite samples on aligned 1,000 Hz grids. It uses the original samples independently for each receiver. Snuffler display filters have no effect.
-2. Select a row in **Hammer suggestions** to inspect the waveform and raw samples. The trigger is the detector’s initial signal. The onset is its estimate of when motion began. Only rows labelled **Onset** can supply a pick. Edge, flat reference, and unresolved triggers have no usable onset. Contrast describes amplitude relative to the local background. It gives no probability that a strike occurred.
-3. Check **Use** for one onset on either receiver or one on each. Compare both traces before linking two arrivals. **Reject row** removes a suggestion from this list only. **Dismiss** closes the list without changing the review.
-4. Preview a new excluded blow or select an existing blow in **Paired review** and preview an update. Check the target blow and receiver before choosing **Apply** or **Cancel preview**. Updating a pick preserves the imported time. One arrival leaves a blow unmatched. Two arrivals require a new same-strike decision. Verify **Pair status…**, distances and fit inclusion separately.
-5. Choose **Analyze… → Rescan last hammer window** to run the detector again after inspecting a close-up. A new scan can bring back rejected suggestions. Changing the interval can change the background estimate and the available samples near each edge.
+2. Select **Compare picks…** in **Hammer suggestions**. Choose a receiver or search by UTC. Select a row to center both raw traces on the same instant. Zoom from ±400 ms to ±10 ms to separate close arrivals. Each trace has its own amplitude scale.
+3. Select a candidate and click **Check onset in suggestions** to return it to the dock. You can check one onset on each receiver. **Reject row** removes a suggestion for this scan. **Dismiss** closes the list without changing your review.
+4. Preview a new excluded blow or update the selected blow. For an update, select the intended blow in **Paired review** before checking onsets. Changing the target clears your checks. Confirm the blow ID, receiver and time, then click **Apply** or **Cancel preview**. An update preserves the imported time. One arrival leaves a blow unmatched. Two arrivals require a new same-strike decision. Verify **Pair status…**, distances and fit inclusion separately.
+5. Choose **Analyze… → Rescan last hammer window** to rerun the detector after inspecting a close-up. A new scan can bring back rejected suggestions. Changing the interval can change the background estimate and the samples available near each edge.
 
-The [classical picker](https://github.com/sardorsob/Mora-Fluvial-Analysis/blob/6693c27b6a030e07ce996c784b253f12b4fc3a36/fluvial_seismology/scripts/processing/hammer_picker.py) runs with its default settings. It can miss strikes or respond to other signals. Check the original recording and field notes before interpreting a pair. Save the review to keep applied edits. The suggestion list is temporary.
+#### Which results should I review?
 
-**Compare a saved pick.** Select a blow in **Paired review**, then highlight an onset in **Hammer suggestions**. The time difference compares that onset with the same receiver’s current sample. If the imported time falls between samples and you haven’t assigned a sample, the comparison uses the saved UTC and labels it **off grid**. A small difference alone cannot confirm that the two receivers recorded the same strike.
+| Filter | What to look for |
+| --- | --- |
+| **Opposite-receiver support** | A default onset on the other receiver lies within 100 ms. Use this as a starting point when you have no saved marks. Check the other rows too. A nearby signal alone cannot confirm a shared strike. |
+| **Missed marks** | The default detector has no onset assigned to this reference. Look for a nearby weak candidate, an alternative or several marks close together. |
+| **Matches over 30 ms** | The detector found a nearby signal but chose a different time. Check whether the pick lands on the intended arrival. |
+| **Unmatched onsets** | A default onset has no assigned mark. Check for unmarked activity and unrelated signals. Without reference marks, every default onset is unmatched. |
+| **Weak candidates** | The trigger has lower contrast and a nearby default onset on the other receiver. Verify the waveform before using it. |
+| **Suppressed alternatives** | The detector kept a higher-priority result within one second. Compare the discarded onset with the retained time. |
+
+The [classical picker](https://github.com/sardorsob/Mora-Fluvial-Analysis/blob/6693c27b6a030e07ce996c784b253f12b4fc3a36/fluvial_seismology/scripts/processing/hammer_picker.py) supplies the default results. A trigger is the detector’s initial signal. An onset estimates when motion began. Edge, flat-reference and unresolved triggers have no selectable onset. Contrast measures amplitude relative to the local background. It does not estimate the probability of a strike.
+
+**How marks are matched.** Each receiver is compared separately over the scan window. Each mark and default onset can appear in at most one match within ±100 ms. SeisSlate finds the most matches, then minimizes the sum of absolute timing differences. Positive offsets mean the onset came later than the reference. The reference is the current sample or the original UTC for an untouched import between samples. A cleared or masked pick is excluded. Filters, zoom and additional candidates leave the default assignments unchanged.
+
+**How weak candidates are selected.** SeisSlate checks triggers with contrast from 10 up to, but excluding, the default threshold of 14. A candidate needs a default onset within 100 ms on the other receiver. Both must be at least three seconds inside the scan. The candidate must be more than one second from every default result on its receiver. The picker applies its spacing rule again to the remaining candidates. A scan shorter than six seconds cannot supply these candidates.
+
+**Possible clipping.** A flat peak or trough with at least three identical nonzero samples can trigger a warning. Check the recording and acquisition settings. Quantization can also produce plateaus. The warning leaves the samples and picks unchanged.
+
+Save the review to keep applied edits. The comparison list is temporary.
 
 ### Import existing marker text
 
