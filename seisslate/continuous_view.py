@@ -11,6 +11,7 @@ from PyQt5 import QtCore as qc, QtWidgets as qw
 
 from .continuous import Grid, NS, read_grid, read_tracks, utc
 from .continuous_index import Index, scan_folder
+from .continuous_intervals import intervals
 from .continuous_metadata import read_metadata
 from .continuous_plot import draw
 from .continuous_review import DAY, Inputs, Selection, compare, days, export, restore, save
@@ -68,6 +69,8 @@ class ContinuousReview(qw.QMainWindow):
         _button(files, "Published grid…", lambda: self._open("grid"))
         self.xml_button = _button(files, "StationXML…", lambda: self._open("xml"))
         self.csv_button = _button(files, "Observations CSV…", lambda: self._open("csv"))
+        self.intervals_button = _button(files, "Intervals…", self._intervals)
+        self.intervals_button.hide()
         self.issues = _button(files, "Scan issues", self._issues)
         self.issues.hide()
         files.addStretch()
@@ -173,6 +176,7 @@ class ContinuousReview(qw.QMainWindow):
 
     def _dirty(self):
         self.result = None
+        self.markers = []
         self.details.setEnabled(False)
         self.save_button.setEnabled(False)
         self.export_button.setEnabled(False)
@@ -232,6 +236,7 @@ class ContinuousReview(qw.QMainWindow):
         self.xml_button.setEnabled(raw)
         self.csv_button.setEnabled(True)
         self.table.setVisible(raw)
+        self.intervals_button.setVisible(raw and bool(data.runs))
         self.form.setEnabled(True)
         for widget in (self.low, self.high, self.band, self.rates):
             widget.setVisible(raw)
@@ -281,6 +286,7 @@ class ContinuousReview(qw.QMainWindow):
             return
         self._dirty()
         day = self.rows[row]
+        self.intervals_button.setEnabled(day.first is not None)
         self.form.setEnabled(day.first is not None)
         if day.first is None:
             self.status.setText("No local samples for this row. Select a recorded day.")
@@ -334,6 +340,44 @@ class ContinuousReview(qw.QMainWindow):
         else:
             self.status.setText("Select a recorded day to compare.")
 
+    def _intervals(self):
+        day = self.rows[self.table.currentRow()]
+        spans = intervals(self.inputs.source, day.channel, day.midnight)
+        dialog = qw.QDialog(self)
+        dialog.setWindowTitle(f"{day.channel} — UTC coverage")
+        dialog.resize(920, 370)
+        layout = qw.QVBoxLayout(dialog)
+        table = qw.QTableWidget(len(spans), 5)
+        table.setHorizontalHeaderLabels(["Status", "Start UTC", "Stop UTC", "Hz", "Files"])
+        table.setSelectionBehavior(qw.QAbstractItemView.SelectRows)
+        table.setSelectionMode(qw.QAbstractItemView.SingleSelection)
+        table.setEditTriggers(qw.QAbstractItemView.NoEditTriggers)
+        for i, span in enumerate(spans):
+            cells = (span.status, utc(span.start_ns), utc(span.stop_ns),
+                     ", ".join(f"{r:g}" for r in span.rates), ", ".join(Path(p).name for p in span.paths))
+            for column, value in enumerate(cells):
+                item = qw.QTableWidgetItem(value)
+                item.setToolTip("\n".join(span.paths))
+                table.setItem(i, column, item)
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setStretchLastSection(True)
+        table.selectRow(0)
+        layout.addWidget(table)
+        buttons = qw.QHBoxLayout()
+        layout.addLayout(buttons)
+        buttons.addStretch()
+        _button(buttons, "Start A here", lambda: dialog.done(1))
+        _button(buttons, "Start B here", lambda: dialog.done(2))
+        target = dialog.exec_()
+        if target:
+            span = spans[table.currentRow()]
+            if len(span.rates) == 1 and span.rates[0] != self.rate:
+                self.status.setText("Select the interval's sample rate before comparing.")
+            else:
+                (self.a, self.b)[target - 1].setText(utc(span.start_ns))
+                self.run()
+        dialog.deleteLater()
+
     def _restore(self, choice):
         if isinstance(self.inputs.source, Index):
             row = next((i for i, day in enumerate(self.rows)
@@ -385,7 +429,14 @@ class ContinuousReview(qw.QMainWindow):
                 labels.append(f"{label}   {values}   ({item.status})")
             elif choice.series:
                 labels.append(f"{label}   {len(item.observations)} observations")
-        self.summary.setText("      |      ".join(labels))
+        counts = []
+        for label, item in zip("AB", result.pair):
+            e = item.events
+            if e is not None:
+                text = (f"{e.eligible}/{e.count} detections in {e.seconds:g} live s · {e.per_hour:.5g} per live h"
+                        if e.per_hour is not None else f"{e.count} listed · rate withheld")
+                counts.append(f"{label}   {text}" + (f" · {e.reason}" if e.reason else ""))
+        self.summary.setText("      |      ".join(labels) + ("\n" + "      |      ".join(counts) if counts else ""))
         if isinstance(self.inputs.source, Grid):
             message = result.reason
         else:
@@ -420,9 +471,31 @@ class ContinuousReview(qw.QMainWindow):
         dialog = qw.QDialog(self)
         dialog.setWindowTitle(f"Observations — {self.choice.series}")
         dialog.resize(850, 430)
-        qw.QVBoxLayout(dialog).addWidget(self.observation_table())
-        dialog.exec_()
+        layout = qw.QVBoxLayout(dialog)
+        layout.addWidget(_label("Double-click a row to mark its time on the plots."))
+        table = self.observation_table()
+        table.cellDoubleClicked.connect(lambda *_: dialog.accept())
+        layout.addWidget(table)
+        if dialog.exec_() and table.currentRow() >= 0:
+            self.highlight_observation(table, table.currentRow())
         dialog.deleteLater()
+
+    def highlight_observation(self, table, row):
+        for line in self.markers:
+            line.remove()
+        self.markers.clear()
+        column = "AB".index(table.item(row, 0).text())
+        window = self.result.pair[column]
+        start = (utc_ns(table.item(row, 1).text()) - window.start_ns) / NS
+        end = table.item(row, 2).text()
+        for axis in self.figure.axes[:-1][column::2]:
+            if end == "Point":
+                mark = axis.axvline(start, color="#ba4212", lw=1.5, ls=":")
+            else:
+                stop = (utc_ns(end) - window.start_ns) / NS
+                mark = axis.axvspan(start, stop, color="#ba4212", alpha=0.22)
+            self.markers.append(mark)
+        self.canvas.draw_idle()
 
     def _write(self, as_csv):
         pattern = "Measurements (*.csv)" if as_csv else "Comparison (*.json)"

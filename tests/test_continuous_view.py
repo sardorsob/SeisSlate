@@ -53,7 +53,24 @@ class ContinuousViewTest(TestCase):
             table = view.observation_table()
             self.assertEqual(table.item(0, 5).text(), "manual")
             self.assertEqual(table.item(0, 1).text(), utc(EPOCH))
+            view.highlight_observation(table, 0)
+            self.assertEqual(len(view.markers), 3)
             table.deleteLater()
+            from PyQt5.QtCore import QTimer
+            from PyQt5.QtWidgets import QApplication, QTableWidget, QPushButton
+
+            def choose_gap():
+                dialog = QApplication.activeModalWidget()
+                spans = dialog.findChild(QTableWidget)
+                spans.selectRow(1)
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Start B here").click()
+
+            QTimer.singleShot(0, choose_gap)
+            view.intervals_button.click()
+            wait(view)
+            self.assertEqual(view.b.text(), utc(EPOCH + 120_000_000_000))
+            self.assertIn("gap", view.result.pair[1].status)
+            self.assertIsNotNone(view.result.pair[0].power)
             write_source(root / "later.mseed", [(120_000_000_000, 50, [1, -1]*3000)])
             with patch.object(QFileDialog, "getExistingDirectory", return_value=str(root)):
                 view.folder_button.click()
