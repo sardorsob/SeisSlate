@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from bisect import bisect_left
+from dataclasses import dataclass, replace
+from importlib import import_module
 from math import isfinite
+from types import ModuleType
+from typing import Protocol
 
 import numpy as np
 from obspy import Trace
@@ -13,6 +17,11 @@ from .sources import SampleRef, SampleSpan, Segment, SourceCatalog
 
 
 _MS = 1_000_000
+_GUARD = 3000
+_SUPPORT = 100
+_SPACING = 1000
+_WEAK_MIN_CONTRAST = 10
+_DEFAULT_MIN_CONTRAST = 14
 
 
 @dataclass(frozen=True)
@@ -23,6 +32,9 @@ class Suggestion:
     trigger_ns: int
     status: str
     contrast: float
+    tier: str = "default"
+    supported: bool = False
+    winner_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -31,6 +43,22 @@ class HammerScan:
     stop_ns: int
     original: tuple[Suggestion, ...]
     calibration: tuple[Suggestion, ...]
+    weak: tuple[Suggestion, ...] = ()
+    alternatives: tuple[Suggestion, ...] = ()
+
+
+class _Proposal(Protocol):
+    sample: int
+    trigger: int
+    status: str
+    contrast: float
+
+
+@dataclass(frozen=True)
+class _Candidates:
+    default: tuple[_Proposal, ...]
+    alternatives: tuple[tuple[_Proposal, int], ...] = ()
+    weak: tuple[_Proposal, ...] = ()
 
 
 def _receivers(state: ReviewState) -> tuple[Receiver, Receiver]:
@@ -46,31 +74,82 @@ def _check_masks(state: ReviewState, span: SampleSpan) -> None:
         raise ValueError("Choose a hammer window without masked samples.")
 
 
-def _detect(role: Role, segment: Segment, span: SampleSpan) -> tuple[Suggestion, ...]:
-    try:
-        from fluvial_seismology.scripts.processing.hammer_picker import pick
-    except ImportError as error:
-        raise ValueError(
-            'Install fluvial-hammer-picker from the SeisSlate checkout with '
-            'python -m pip install -e ".[desktop,hammer]" and restart SeisSlate.'
-        ) from error
-
+def _detect(picker: ModuleType, segment: Segment, span: SampleSpan, config, weak_config) -> _Candidates:
     trace = Trace(data=segment.data[span.start:span.stop].copy(), header={"sampling_rate": 1000})
-    proposals = []
-    seen = set()
-    for item in pick(trace):
-        if any(type(i) is not int or not 0 <= i < len(trace) for i in (item.sample, item.trigger)):
+    if config is None:
+        return _Candidates(tuple(picker.pick(trace)))
+
+    triggers = picker.triggers(trace, config)
+    refined = [picker.refine(trace.data, trigger, config) for trigger in triggers]
+    valid = [item for item in refined if item is not None]
+    default = tuple(picker.suppress(valid, config))
+
+    # Match the pinned suppression priority, including trigger order for ties.
+    def priority(item: _Proposal) -> tuple[float, int]:
+        return (-item.contrast, item.trigger)
+
+    alternatives = {}
+    retained = {item.sample for item in default}
+    for item in sorted(valid, key=priority):
+        if item.status != "onset" or item.sample in retained or item.sample in alternatives:
+            continue
+        index = bisect_left(default, item.sample, key=lambda item: item.sample)
+        neighbors = default[max(0, index - 1):index + 1]
+        blockers = [winner for winner in neighbors if abs(winner.sample - item.sample) <= config.spacing_ms]
+        winner = min(blockers, key=priority)
+        alternatives[item.sample] = (item, winner.sample)
+
+    weak = []
+    last_sample = len(trace) - 1
+    if last_sample >= 2 * _GUARD:
+        for trigger, item in zip(triggers, refined, strict=True):
+            if item is not None:
+                continue
+            extra = picker.refine(trace.data, trigger, weak_config)
+            if (extra is not None and extra.status == "onset"
+                    and _WEAK_MIN_CONTRAST <= extra.contrast < _DEFAULT_MIN_CONTRAST
+                    and _GUARD <= extra.sample <= last_sample - _GUARD):
+                weak.append(extra)
+    return _Candidates(default, tuple(alternatives[sample] for sample in sorted(alternatives)), tuple(weak))
+
+
+def _near(samples: tuple[int, ...], sample: int, distance: int) -> bool:
+    index = bisect_left(samples, sample - distance)
+    return index < len(samples) and samples[index] <= sample + distance
+
+
+def _suggestions(
+    picker: ModuleType, receiver: Receiver, segment: Segment, span: SampleSpan,
+    candidates: _Candidates, opposite: _Candidates, weak_config,
+) -> tuple[tuple[Suggestion, ...], tuple[Suggestion, ...], tuple[Suggestion, ...]]:
+    own = tuple(sorted(item.sample for item in candidates.default))
+    anchors = tuple(sorted(item.sample for item in opposite.default if item.status == "onset"))
+    n_samples = span.stop - span.start
+
+    def suggestion(item: _Proposal, tier: str = "default", winner: int | None = None) -> Suggestion:
+        if any(type(i) is not int or not 0 <= i < n_samples for i in (item.sample, item.trigger)):
             raise ValueError("Hammer picker returned a sample outside the scan.")
-        if (item.sample in seen or item.status not in ("onset", "edge", "flat_reference", "unresolved")
+        if (item.status not in ("onset", "edge", "flat_reference", "unresolved")
                 or not isfinite(item.contrast) or item.contrast < 0):
             raise ValueError("Hammer picker returned a duplicate or invalid proposal.")
-        seen.add(item.sample)
         sample = span.start + item.sample
-        proposals.append(Suggestion(
-            role, segment.ref(sample), segment.time_ns(sample), segment.time_ns(span.start + item.trigger),
-            item.status, item.contrast,
-        ))
-    return tuple(proposals)
+        return Suggestion(
+            receiver.role, segment.ref(sample), segment.time_ns(sample), segment.time_ns(span.start + item.trigger),
+            item.status, item.contrast, tier, item.status == "onset" and _near(anchors, item.sample, _SUPPORT),
+            segment.time_ns(span.start + winner) if winner is not None else None,
+        )
+
+    default = tuple(suggestion(item) for item in candidates.default)
+    if len(set(own)) != len(own):
+        raise ValueError("Hammer picker returned a duplicate or invalid proposal.")
+    alternatives = tuple(suggestion(item, "alternative", winner) for item, winner in candidates.alternatives)
+    weak: tuple[Suggestion, ...] = ()
+    if candidates.weak:
+        guarded = tuple(sample for sample in anchors if _GUARD <= sample <= n_samples - 1 - _GUARD)
+        qualifying = [item for item in candidates.weak
+                      if _near(guarded, item.sample, _SUPPORT) and not _near(own, item.sample, _SPACING)]
+        weak = tuple(suggestion(item, "weak") for item in picker.suppress(qualifying, weak_config))
+    return default, weak, alternatives
 
 
 def scan_hammer(catalog: SourceCatalog, state: ReviewState, start_ns: int, stop_ns: int) -> HammerScan:
@@ -110,9 +189,21 @@ def scan_hammer(catalog: SourceCatalog, state: ReviewState, start_ns: int, stop_
     (first, a), (second, b) = windows
     if first.time_ns(a.start) != second.time_ns(b.start):
         raise ValueError("The two 1000 Hz sample grids must be aligned.")
-    return HammerScan(
-        start_ns, stop_ns, _detect("original", first, a), _detect("calibration", second, b),
-    )
+    try:
+        picker = import_module("fluvial_seismology.scripts.processing.hammer_picker")
+    except ImportError as error:
+        raise ValueError(
+            'Install fluvial-hammer-picker from the SeisSlate checkout with '
+            'python -m pip install -e ".[desktop,hammer]" and restart SeisSlate.'
+        ) from error
+    enhanced = all(hasattr(picker, name) for name in ("Config", "triggers", "refine", "suppress"))
+    config = picker.Config() if enhanced else None
+    weak_config = replace(config, min_contrast=_WEAK_MIN_CONTRAST) if config is not None else None
+    original = _detect(picker, first, a, config, weak_config)
+    calibration = _detect(picker, second, b, config, weak_config)
+    default_a, weak_a, alternatives_a = _suggestions(picker, receivers[0], first, a, original, calibration, weak_config)
+    default_b, weak_b, alternatives_b = _suggestions(picker, receivers[1], second, b, calibration, original, weak_config)
+    return HammerScan(start_ns, stop_ns, default_a, default_b, weak_a + weak_b, alternatives_a + alternatives_b)
 
 
 def suggestion_difference(
