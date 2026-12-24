@@ -93,7 +93,7 @@ jobs:
               Write-Host 'No desktop entry log was created.'
             }
           }
-      - name: Check packaged Analyze and suggested hammer picks on Windows Qt
+      - name: Check packaged Analyze, hammer picks and Continuous Review on Windows Qt
         if: ${{ !cancelled() && steps.relocate.outcome == 'success' }}
         run: |
           $testRoot = $env:SEISSLATE_TEST_ROOT
@@ -134,7 +134,15 @@ jobs:
               $result.hammer.original_sample -ne 2600 -or $result.hammer.calibration_sample -ne 2507) {
             throw 'The bundled hammer picker must find both expected synthetic arrivals.'
           }
+          $continuous = $result.continuous
+          if ($continuous.status -ne 'passed' -or -not $continuous.stationxml -or
+              -not $continuous.observations -or -not $continuous.gap_withheld -or
+              -not $continuous.saved_and_reopened -or -not $continuous.export) {
+            throw 'Continuous Review must load the recording, metadata and observations, withhold gapped results, export and reopen.'
+          }
           Get-FileHash -Algorithm SHA256 -LiteralPath $exe | Format-List
+      - name: Test Continuous Review on Windows
+        run: python -B -m unittest discover -v -s tests -p "test_continuous*.py"
       - name: Test hammer review and marker reconciliation
         run: python -B -m unittest -v tests.test_hammer tests.test_hammer_ui tests.test_hammer_enhanced tests.test_hammer_compare tests.test_hammer_viewer tests.test_marker_import tests.test_marker_reconcile
       - name: Save the Analyze report
