@@ -158,6 +158,39 @@ An interval with value `0` declares that the detector ran and its catalogue is c
 
 On a complete minute of samples, this example leaves one eligible detection in 30 live seconds. The rate scales that count to one hour. A detector that ran with no triggers can report zero. Missing run history, incompatible sample grids and zero usable time leave the rate blank. The calculation counts overlapping uptime only once and excludes missing or ambiguous samples. It describes the imported detector output. It cannot establish how many icequakes occurred. These checks used synthetic logs because the selected Hansbreen files lacked a verified catalogue and run history.
 
+### Check what changes the result
+
+Click **Compare**, then **Diagnostics…** on the plot toolbar. Each tab starts from the original comparison. Applied exclusions affect only the burst check. Use **Export table…** in each tab to keep its results, settings and source fingerprint. The main **Export CSV…** still describes the original A and B windows.
+
+#### Exclude bursts
+
+Choose A or B. Drag across the waveform or enter the start and end in seconds from the left edge. Give the interval a reason. Set **Quiet start** in a separate stretch you judge quiet. **Preview** compares the original, the marked exclusion and an alternative exclusion of the same length. The hatched span shows the quiet control. **Apply** keeps the mark. To add another, drag over a disjoint span in the same window. The control grows to match their combined length.
+
+A two-second frame drops out if it overlaps an excluded interval. A frame ending exactly where the exclusion starts stays in the calculation. Neighboring frames overlap. Check **Unique s** and scroll right to see how much coverage each UTC hour lost. The raw control needs the same number of retained frames and usable seconds as the marked result. Equal coverage still cannot establish what caused the burst. On a published grid, the table reports the mean of the supplied dB values across selected bins and retained timestamps. Raw sample durations remain unknown.
+
+Use **Undo** for the last applied change or **Restore all** to clear exclusions and switch windows. Close the dialog and choose **Save…** to keep applied marks, reasons and the control with the comparison. Previews stay temporary. Save before replacing any input file.
+
+#### Compare local times
+
+Set the first and last dates, local start time and zone. For example, use `Arctic/Longyearbyen` for the glacier check below. A fixed offset such as `+02:00` stays fixed through clock changes. Choose a neighboring channel at the same sample rate if available, then click **Compare dates**.
+
+Each row covers the selected elapsed duration. A skipped clock time has no UTC start. A repeated time gets two rows but counts as one date. Check **Common frames** before comparing channels. Each peak uses its own available frames. The app identifies the strongest mean spectral density bin on raw recordings or the strongest median dB bin on published grids. Scroll right for exact UTC limits, quality notes and observations. A daily pattern alone cannot identify a source. The check accepts up to 31 dates and 10 million raw samples in total.
+
+#### Test detection
+
+Select **Run paired injections** to test a fixed trigger on copies of the unfiltered samples. In each distinct two-second block, the first second supplies a mean and standard deviation. The trigger looks for a departure of at least five standard deviations during the second half. A sham runs that same check on the untouched block.
+
+Read **Gains** against **Sham negatives**. A block that already triggered gets no credit for a new detection. Compare the impulse and triangular pulse at the same peak amplitude. The three amplitudes are two, four and eight times the median reference standard deviation. The same blocks appear in each condition, so adding rows across conditions would count time repeatedly. This test measures sensitivity to those pulses. Measuring missed natural events, false alarms or reviewer workload requires independent labels or review records.
+
+#### Inspect models and stacks
+
+Choose the window and **model** or **stack**. Click **Save example…** for a UTF-8 CSV with that window’s identifiers and illustrative values. Replace the examples with your own rows, keep the header and use **Load CSV…**. Keep the input file alongside your export so you can repeat the check.
+
+- **Model** compares at least two predictions over the same bins and at least two bands. Keep the observed values, method and units. For each model name, supply one predicted dB value per frequency in Hz and use consistent band labels. Observed dB comes from the linear mean across frames. The table reports root mean square error in dB before and after omitting each band.
+- **Stack** takes at least two named correlation curves for one ordered channel pair and method. Enter the partner, method, member name, lag in seconds and coefficient. Give each member the same positive and negative lag pairs. Omit zero and keep every lag shorter than the window. The score averages the positive-lag coefficient minus its negative-lag counterpart over lag pairs and members, with equal weights. Verify orientation and processing against your own records.
+
+**Change** subtracts the full score from the score after omission. A sign reversal means one member can change the direction of the contrast. These are sensitivity checks on supplied results. They cannot establish calibration, fit a physical model or estimate velocity.
+
 ### Repeat the field checks
 
 The checks below use public files that you supply locally. Run the commands from the repository root with the desktop environment active. Use a new output path when generating a CSV.
@@ -185,6 +218,20 @@ python tools/compare_continuous.py --eshtemoa data/continuous/eshtemoa --write-o
 Choose **Published grid…** and open `spectrogram_nahal_eshtemoa_2016-02-22.txt`. This tab-separated format has evenly spaced Unix seconds on the first line and a frequency in Hz followed by dB values on each subsequent line. Add `observations.csv`, select **Depth** or **Bedload**, and compare 3,600 seconds from `2016-02-22T05:35:00Z` and `2016-02-22T08:35:00Z`.
 
 All 500 × 2,164 spectral cells and 5,110 observations matched the supplied tables. Each selected hour has 360 spectral timestamps and 60 readings per series. The gauge table lacks time-zone labels. The converter uses the [study’s UTC convention](https://eartharxiv.org/repository/view/764/) and preserves the readings at 46 seconds past the minute. The relative clock offset remains unknown. The supplement supplied a published spectrogram, so this test covers import and time alignment only. Raw waveform and band-power checks remain open for this river.
+
+#### Repeat the four diagnostics
+
+After preparing both datasets and the observation file above, run this command from the repository root.
+
+```sh
+python tools/check_continuous_diagnostics.py --hansbreen data/continuous/hansbreen --grid data/continuous/eshtemoa/spectrogram_nahal_eshtemoa_2016-02-22.txt --tracks observations.csv
+```
+
+The script checks the 2–20 Hz results against separate calculations and prints JSON. For the Hansbreen B11 minute across midnight, excluding seconds 38–42 around a visible burst reduced power by 91%. Excluding seconds 10–14 instead raised it by 9%. Both retained 54 frames spanning 56 usable seconds. These intervals were selected for illustration. The missing response dates limit comparison of raw amplitudes.
+
+At 14:00 local time on July 27 and 28, B11 peaked at 16 and 17.5 Hz. The B12 files supplied overlapping data only on July 28. Of 60 unchanged two-second blocks across A and B, 17 already triggered. At four times the median reference standard deviation, impulses triggered 9 of the remaining 43 blocks and triangles triggered 23.
+
+For the stack check, the script derives three 20-second correlations from the two stations at noon UTC on July 28. Removing the first member changed the mean lag contrast from −0.02979 to +0.01625. The river check adds known errors to the published spectrum to test band omission. Both controls are constructed for this check. The files used here contain no fitted alternatives or published stacks.
 
 ## Single-channel RMS review
 
