@@ -4,13 +4,36 @@ from unittest.mock import patch
 
 import numpy as np
 
-from seisslate.hammer import scan_hammer
-from seisslate.review import Receiver, ReviewState
+from seisslate.evidence import PickDecision
+from seisslate.hammer import Suggestion, scan_hammer, suggestion_difference
+from seisslate.review import Blow, Pick, Receiver, ReviewState, set_pick_decision
 from seisslate.sources import Segment, Source, SourceCatalog
 
 
 MS = 1_000_000
 BASE = 1_700_000_000_000_000_123
+
+
+class HammerDifferenceTests(unittest.TestCase):
+    def test_explicit_unresolved_decision_excludes_only_its_off_grid_import(self):
+        original = Segment("a" * 64, "XX.A..EHZ", "a", BASE, 1000, np.ones(3))
+        calibration = Segment("b" * 64, "XX.B..EHZ", "b", BASE, 1000, np.ones(3))
+        catalog = SourceCatalog(tuple(
+            Source(Path(segment.segment_id), segment.source_hash, 0, (segment,))
+            for segment in (original, calibration)
+        ))
+        time = BASE + MS + 1
+        state = ReviewState((Blow("B", Pick(time), Pick(time), None, None),), receivers=(
+            Receiver("original", original.channel, original.source_hash),
+            Receiver("calibration", calibration.channel, calibration.source_hash),
+        ))
+        onset = Suggestion("original", original.ref(1), BASE + MS, BASE + MS, "onset", 20)
+        peer = Suggestion("calibration", calibration.ref(1), BASE + MS, BASE + MS, "onset", 20)
+        self.assertEqual(suggestion_difference(catalog, state, "B", onset), (-1, "imported UTC (off grid)"))
+        decision = PickDecision("B", "original", None, "unresolved", reason="Arrival unclear", intended_utc_ns=time)
+        reviewed = set_pick_decision(state, catalog, decision)
+        self.assertIsNone(suggestion_difference(catalog, reviewed, "B", onset))
+        self.assertEqual(suggestion_difference(catalog, reviewed, "B", peer), (-1, "imported UTC (off grid)"))
 
 
 class EnhancedHammerTests(unittest.TestCase):
@@ -79,6 +102,19 @@ class EnhancedHammerTests(unittest.TestCase):
         self.assertEqual(scan.weak, ())
         self.assertTrue(scan.original[0].supported)
         self.assertTrue(scan.calibration[-1].supported)
+
+    def test_retained_diagnostic_at_same_sample_can_suppress_an_onset(self):
+        scan = self.scan([
+            self.proposal(5800, 25, trigger=5800, status="unresolved"),
+            self.proposal(5800, 20, trigger=5810),
+        ], [])
+        diagnostic, = scan.original
+        self.assertEqual((diagnostic.status, diagnostic.trigger_ns), ("unresolved", BASE + 5800 * MS))
+        self.assertEqual(len(scan.alternatives), 1)
+        alternative, = scan.alternatives
+        self.assertEqual((alternative.status, alternative.ref, alternative.trigger_ns, alternative.winner_ns), (
+            "onset", diagnostic.ref, BASE + 5810 * MS, diagnostic.utc_ns,
+        ))
 
     def test_alternative_resolves_to_highest_priority_retained_neighbor(self):
         original = [

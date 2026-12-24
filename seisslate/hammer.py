@@ -89,9 +89,9 @@ def _detect(picker: ModuleType, segment: Segment, span: SampleSpan, config, weak
         return (-item.contrast, item.trigger)
 
     alternatives = {}
-    retained = {item.sample for item in default}
+    retained_onsets = {item.sample for item in default if item.status == "onset"}
     for item in sorted(valid, key=priority):
-        if item.status != "onset" or item.sample in retained or item.sample in alternatives:
+        if item.status != "onset" or item.sample in retained_onsets or item.sample in alternatives:
             continue
         index = bisect_left(default, item.sample, key=lambda item: item.sample)
         neighbors = default[max(0, index - 1):index + 1]
@@ -229,6 +229,9 @@ def suggestion_difference(
         except ValueError:
             return None
     if pick.original_ref is not None or pick.imported_ns is None:
+        return None
+    if any(decision.target == (blow_id, proposal.role) and decision.status == "unresolved"
+           for decision in state.pick_decisions):
         return None
     lookup = catalog.lookup(receiver.channel, pick.imported_ns, source_hash=receiver.source_hash)
     if lookup.status != "off_grid" or any(state.is_masked(candidate) for candidate in lookup.candidates):
