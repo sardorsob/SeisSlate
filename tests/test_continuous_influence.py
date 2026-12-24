@@ -45,6 +45,21 @@ class InfluenceTests(unittest.TestCase):
         self.assertAlmostEqual(report.rows[3].score, 1)
         self.assertIn("illustrative", report.summary.lower())
 
+    def test_lag_pairs_must_fit_the_selected_duration(self):
+        rows = self.example("stack")
+        for row in rows[1:]:
+            row[9] = str(float(row[9]) * 100)
+        self.assertIsNone(influence(payload(rows), self.choice, self.window).rows[0].score)
+        self.choice = replace(self.choice, seconds=2)
+        self.assertEqual(len(influence(payload(self.example("stack")), self.choice, self.window).rows), 3)
+
+    def test_published_missing_bins_cannot_be_zero_power(self):
+        self.window = replace(self.window, samples=None, rate=0)
+        self.choice = replace(self.choice, channel="", rate=0)
+        self.window.db[1, 0] = -np.inf
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.example("model")
+
     def test_stack_sign_and_orientation(self):
         rows = self.example("stack")
         report = influence(payload(rows), self.choice, self.window)

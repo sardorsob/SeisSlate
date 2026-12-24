@@ -51,7 +51,7 @@ def _observations(choice: Selection, window: Window) -> tuple[str, str, dict[flo
     db = window.db[selected]
     if len(db) < 2 or not db.size:
         raise ValueError("Need at least two frequency bins")
-    if np.isnan(db).any() or np.isposinf(db).any():
+    if np.isnan(db).any() or np.isposinf(db).any() or (not raw and np.isneginf(db).any()):
         raise ValueError("Incomplete spectrum")
     # Subtract the maximum before converting to linear power to avoid overflow.
     top = db.max(axis=1)
@@ -77,7 +77,7 @@ def template(choice: Selection, window: Window, kind: str) -> str:
                                  band, hz, value, value + bias))
     elif kind == "stack":
         for name, contrast in (("illustrative one", .6), ("illustrative two", -.2)):
-            for lag in (-2, -1, 1, 2):
+            for lag in (-1, -.5, .5, 1):
                 writer.writerow((kind, channel, "example-partner", start, stop, "illustrative",
                                  "correlation", name, "", lag, "", contrast if lag > 0 else 0))
     else:
@@ -120,7 +120,7 @@ def _models(records: list[dict[str, str]], choice: Selection, window: Window) ->
     return rows
 
 
-def _stack(records: list[dict[str, str]]) -> list[Change]:
+def _stack(records: list[dict[str, str]], duration: int) -> list[Change]:
     curves: dict[str, dict[float, float]] = {}
     for row in records:
         if row["unit"] != "correlation" or row["observed"] or row["band"]:
@@ -130,6 +130,8 @@ def _stack(records: list[dict[str, str]]) -> list[Change]:
         lag, value = float(row["x"]), float(row["value"])
         if not math.isfinite(lag) or lag == 0 or not -1 <= value <= 1:
             raise ValueError("Need nonzero finite lags and coefficients from −1 to 1")
+        if abs(lag) >= duration:
+            raise ValueError("Each lag must be shorter than the selected window")
         curve = curves.setdefault(row["name"], {})
         if lag in curve:
             raise ValueError("Duplicate member lag")
@@ -200,7 +202,7 @@ def influence(payload: bytes, choice: Selection, window: Window, kind: str = "")
             context += (" · Model RMSE in dB over equal Hz bins. Omit one band. "
                         "Observed dB from the linear mean across frames. Calibration unverified.")
         else:
-            rows = _stack(records)
+            rows = _stack(records, choice.seconds)
             context += (f" → {first['partner']} · {len(records) // (2 * rows[0].count)} lag pairs. "
                         "Mean C(+t) − C(−t) over paired seconds and members. Omit one member. "
                         "Pair and method supplied by analyst. No velocity estimate.")

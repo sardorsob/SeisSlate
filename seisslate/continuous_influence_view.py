@@ -40,7 +40,7 @@ class InfluencePanel(Panel):
         else:
             instructions = ("Set the partner channel, method and member names. Supply correlations "
                             "at identical signed lags (x in seconds) for each member. Pair every +lag "
-                            "with −lag and omit zero.")
+                            "with −lag. Use nonzero lags shorter than the window.")
         self.help.setText("Save a UTF-8 example and replace the illustrative controls. " + instructions)
 
     def _save(self):
@@ -78,7 +78,17 @@ class InfluencePanel(Panel):
         model = self.kind.currentText() == "model"
         headers = ("Model" if model else "Curve", "Omitted band" if model else "Omitted member",
                    "Bins" if model else "Members", "RMSE (dB)" if model else "Lag contrast",
-                   "Change", "Withheld reason")
-        rows = [(r.name, r.omitted or "Full", r.count, r.score, r.change, r.reason)
-                for r in report.rows]
+                   "Change", "Review note")
+        full = {r.name: r.score for r in report.rows if r.omitted is None}
+        largest = max((abs(r.change) for r in report.rows if r.change is not None), default=0)
+        rows = []
+        for r in report.rows:
+            note = r.reason
+            if r.omitted is not None and r.change is not None:
+                if largest and abs(r.change) == largest:
+                    note = "Largest absolute change"
+                baseline = full[r.name]
+                if not model and baseline is not None and r.score is not None and baseline * r.score < 0:
+                    note = "Sign reversal" + (" · " + note if note else "")
+            rows.append((r.name, r.omitted or "Full", r.count, r.score, r.change, note))
         self.display(headers, rows, f"Window {self.selection.currentText()} · {report.summary}")

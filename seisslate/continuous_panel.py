@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from hashlib import sha256
+from html import escape
 import json
 from pathlib import Path
 
@@ -57,11 +58,14 @@ class Panel(qw.QWidget):
             for j, cell in enumerate(row):
                 value = "—" if cell is None else f"{cell:.6g}" if isinstance(cell, float) else str(cell)
                 item = qw.QTableWidgetItem(value)
-                item.setToolTip(str(cell) if cell is not None else "Unavailable")
+                item.setToolTip("<qt>" + escape(str(cell)[:512]) + "</qt>" if cell is not None else "Unavailable")
                 if isinstance(cell, (int, float)):
                     item.setTextAlignment(qc.Qt.AlignRight | qc.Qt.AlignVCenter)
                 self.table.setItem(i, j, item)
         self.table.resizeColumnsToContents()
+        for j in range(len(self._headers)):
+            if self.table.columnWidth(j) > 440:
+                self.table.setColumnWidth(j, 440)
         self.status.setText(caption)
         self.export_button.setEnabled(bool(self._rows))
 

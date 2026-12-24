@@ -62,7 +62,7 @@ class MaskPanel(Panel):
         self.body.insertWidget(2, self.info)
         self.canvas = FigureCanvasQTAgg(Figure(figsize=(7, 1.8), layout="constrained"))
         self.canvas.setMinimumHeight(155)
-        self.canvas.setMaximumHeight(215)
+        self.canvas.setMaximumHeight(175)
         self.body.insertWidget(3, self.canvas)
         self.ax = self.canvas.figure.subplots()
         self.side.currentIndexChanged.connect(self._baseline)
@@ -228,6 +228,7 @@ class MaskPanel(Panel):
                 report.append(("AB"[side], action, name, summary.frames, summary.seconds,
                                summary.value, summary.status, bounds, losses))
             self.display(headers, report, f"{method} · {self.choice.low:g}–{self.choice.high:g} Hz · "
-                         "Sensitivity only. Review lost time by hour for a change in coverage.")
+                         + ("Published timestamps only. Sample duration unknown." if grid else
+                            "Sensitivity only. Review lost time by hour for a change in coverage."))
 
         self.task(lambda: sensitivity(window, self.choice, marks, quiet), show)

@@ -47,7 +47,7 @@ class DailyTests(unittest.TestCase):
                 break
         self.assertEqual(panel.table.rowCount(), 2, panel.status.text())
         self.assertIn("1 of 1", panel.status.text())
-        self.assertIn("1 Hz on 1 date", panel.status.text())
+        self.assertIn("Only one date with a peak", panel.status.text())
         self.assertTrue(panel.export_button.isEnabled())
         panel.zone.setCurrentText("UTC")
         self.assertFalse(panel.export_button.isEnabled())

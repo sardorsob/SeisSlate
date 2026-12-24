@@ -95,8 +95,11 @@ class DailyPanel(Panel):
             peak = max(lines, key=lambda hz: len(lines[hz]))
             ties = sum(len(days) == len(lines[peak]) for days in lines.values())
             unit = "date" if len(lines[peak]) == 1 else "dates"
-            caption += f"Most frequent peak {peak:g} Hz on {len(lines[peak])} {unit}"
-            caption += f" ({ties} tied bins). " if ties > 1 else ". "
+            if len(lines[peak]) < 2:
+                caption += "No peak repeated across dates. " if len(dates) > 1 else "Only one date with a peak. "
+            else:
+                caption += f"Most frequent peak {peak:g} Hz on {len(lines[peak])} {unit}"
+                caption += f" ({ties} tied bins). " if ties > 1 else ". "
         if raw:
             caption += (f"{METHOD}. Strongest bin over valid frames in {c.low:g}–{c.high:g} Hz. "
                         "Band power requires complete support. Levels are channel-specific.")
@@ -105,6 +108,11 @@ class DailyPanel(Panel):
             caption += f"Strongest median dB bin across {band}. Sample support unknown."
         if c.series:
             caption += f" {c.series} · supplied timestamps, relative clock unknown."
-        self.display(headers, table, caption)
+        # Lead with daily evidence so the adjacent channel is visible at laptop widths.
+        order = [0, 1, 4, 5, 6, 7, 8]
+        if neighbor:
+            order.extend([14, 15])
+        order.extend(i for i in range(len(headers)) if i not in order)
+        self.display([headers[i] for i in order], [[row[i] for i in order] for row in table], caption)
         if c.series:
             self.table.setColumnWidth(len(headers)-1, 430)
