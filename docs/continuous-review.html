@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Continuous Review in SeisSlate | Compare MiniSEED spectrograms</title>
+  <meta name="description" content="Compare two MiniSEED windows, check gaps and detector uptime, and see how a burst changes band power. Follow a downloadable example in SeisSlate.">
+  <link rel="canonical" href="https://sardorsob.github.io/SeisSlate/continuous-review.html">
+  <link rel="icon" type="image/png" href="assets/seisslate.png">
+  <link rel="stylesheet" href="assets/guide.css">
+  <meta property="og:title" content="Compare continuous seismic recordings in SeisSlate">
+  <meta property="og:description" content="Use two minutes of synthetic data to test how a short burst changes the power in a frequency band.">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://sardorsob.github.io/SeisSlate/continuous-review.html">
+  <meta property="og:image" content="https://sardorsob.github.io/SeisSlate/assets/continuous-review.png">
+  <meta property="og:image:alt" content="Two one-minute waveforms above spectrograms and synthetic water depth readings.">
+</head>
+<body id="top">
+  <a class="skip" href="#guide">Skip to the guide</a>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="index.html"><img src="assets/seisslate.png" width="36" height="36" alt="">SeisSlate</a>
+      <span class="edition">Continuous Review</span>
+      <nav aria-label="Quick links">
+        <a href="index.html">User guide</a>
+        <a href="index.html#install">Install</a>
+        <a href="https://github.com/sardorsob/SeisSlate">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+  <div class="wrap layout">
+    <nav class="contents" aria-label="Guide contents">
+      <strong>Continuous Review</strong>
+      <ol>
+        <li><a href="#start">Open the example</a></li>
+        <li><a href="#compare">Compare A and B</a></li>
+        <li><a href="#uptime">Check live time</a></li>
+        <li><a href="#bursts">Exclude bursts</a></li>
+        <li><a href="#dates">Compare local times</a></li>
+        <li><a href="#detection">Test detection</a></li>
+        <li><a href="#influence">Models and stacks</a></li>
+        <li><a href="#save">Save and export</a></li>
+        <li><a href="#field">Use your own data</a></li>
+      </ol>
+    </nav>
+    <main id="guide">
+      <section id="start">
+        <h1>Compare continuous seismic recordings</h1>
+        <p class="lead">A sharp burst stands out in the first minute. The second minute looks steadier. Which minute has more power between 2 and 20 Hz?</p>
+        <p><a class="download" href="assets/continuous-example.zip" download>Download the example <span>ZIP · 25 KB</span></a></p>
+        <p>Extract all five files into one folder. The three MiniSEED files, station metadata and observation log are synthetic. You can follow the whole exercise with the <a href="index.html#install">desktop app</a> and no arrival picks.</p>
+        <ol>
+          <li>Choose <strong>File → Continuous Review…</strong>. In the new window, click <strong>Open folder…</strong> and select the extracted folder. Your current pick review stays open.</li>
+          <li>Select <strong>XX.R01..EHZ</strong> on <strong>2024-01-01</strong>. The table shows 120 recorded seconds. The gap column counts the rest of the UTC day, including time outside the example.</li>
+          <li>Use <strong>StationXML…</strong> to open <code>stations.xml</code>. Then use <strong>Observations CSV…</strong> to open <code>observations.csv</code>. Select <strong>Depth</strong>.</li>
+        </ol>
+      </section>
+      <section id="compare">
+        <h2>Compare A and B</h2>
+        <p>On January 1, set A to <code>2024-01-01T12:00:00Z</code> and B to <code>2024-01-01T12:01:00Z</code>. Set <strong>Length</strong> to 60 seconds and <strong>Band (Hz)</strong> to 2 and 20. Click <strong>Compare</strong>.</p>
+        <figure>
+          <a href="assets/continuous-review.png"><img src="assets/continuous-review.png" width="1280" height="915" alt="Window A has a burst near 40 seconds and a faint line at 8 Hz. B has a steady line at 12 Hz. Depth readings appear below both plots."></a>
+          <figcaption><strong>Two minutes at station R01.</strong> Each spectrogram shows how power varies with time and frequency. Both use the same color scale. The dashed lines bound the selected band. <a href="assets/continuous-review.png">View full size</a></figcaption>
+        </figure>
+        <p><strong>B has about 48% more band power.</strong> SeisSlate reports 1,184.6 raw units squared for A and 1,757.5 for B. Divide B by A to get the ratio of 1.4837 below the plots. A’s largest peak lasts only a moment. B’s 12 Hz signal persists through the minute.</p>
+        <p>Zoom either spectrogram to compare the same elapsed time on both sides. Use <strong>Details…</strong> to inspect each depth reading, its timestamp and measurement method. Double-click a reading to mark its time on the plots. A shared timestamp alone cannot tell you what caused a signal.</p>
+        <aside class="note"><strong>Missing ratio?</strong> Open <strong>Intervals…</strong> to check for gaps or conflicting records. If <strong>Scan issues</strong> appears, inspect the file errors too. Both windows need complete data, positive band power and a matching instrument response valid throughout both intervals. StationXML supplies the metadata for that check. The amplitudes remain in raw units.</aside>
+      </section>
+      <section id="uptime">
+        <h2>Check how long the detector ran</h2>
+        <p>Switch <strong>Observations</strong> to <strong>Events</strong> and click <strong>Compare</strong>. Each minute contains one eligible detection. In A the log excludes the final 30 seconds. The rate uses only the time when the detector was active and the recording was usable.</p>
+        <div class="scroll" role="region" aria-label="Detections and live time" tabindex="0">
+          <table>
+            <thead><tr><th scope="col">Window</th><th scope="col">Detections</th><th scope="col">Live time</th><th scope="col">Rate per live hour</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">A</th><td>1</td><td>30 s</td><td>120</td></tr>
+              <tr><th scope="row">B</th><td>1</td><td>60 s</td><td>60</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Each rate is an hourly equivalent based on a single detection. Without a <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#count-detections-during-known-detector-uptime">catalogue and run log</a>, a quiet interval could also mean detector downtime.</p>
+      </section>
+      <section id="bursts">
+        <h2>How much does the burst matter?</h2>
+        <p>Switch back to <strong>Depth</strong>, click <strong>Compare</strong>, then open <strong>Diagnostics…</strong> below the plots. The four tabs use the original windows. An exclusion affects only the burst check.</p>
+        <ol>
+          <li>In <strong>Exclude bursts</strong>, choose A. Drag over the burst or set <strong>From</strong> to 38 and <strong>Until</strong> to 42 seconds.</li>
+          <li>Enter a reason. Set <strong>Quiet start</strong> to 10 seconds and click <strong>Preview</strong>.</li>
+        </ol>
+        <figure>
+          <a href="assets/burst-exclusion.png"><img loading="lazy" src="assets/burst-exclusion.png" width="1130" height="680" alt="The draft outline covers the burst at 38–42 seconds. Hatching marks the quiet comparison at 10–14 seconds. Each exclusion leaves 54 frames and 56 usable seconds."></a>
+          <figcaption><strong>Two ways to remove four seconds.</strong> Each row starts from the same original minute. The quiet control leaves the burst in place. <a href="assets/burst-exclusion.png">View full size</a></figcaption>
+        </figure>
+        <p>Excluding the burst lowers A’s band power from 1,184.6 to 533.7 raw units squared. Excluding the quiet stretch instead raises it to 1,245.9. Both leave 56 usable seconds. Check <strong>Unique s</strong> as well as <strong>Frames</strong> because the two-second frames overlap.</p>
+        <p>Choose <strong>Apply</strong> to keep the mark and its reason. <strong>Undo</strong> reverses the latest change. <strong>Restore all</strong> clears the exclusions. The original MiniSEED files stay intact.</p>
+      </section>
+      <section id="dates">
+        <h2>Compare the same local time across days</h2>
+        <p>In <strong>Compare local times</strong>, select January 1 through January 2, 2024. Set the start to noon, the zone to <strong>UTC</strong> and the neighbor to <strong>XX.R02..EHZ</strong>. Click <strong>Compare dates</strong>.</p>
+        <p>R01’s strongest frequency changes from 16 Hz to 8 Hz. On January 1, R02 has no recording. On January 2, both stations have 59 frames in common and R02 peaks at 11 Hz. Check <strong>Common frames</strong> before comparing the stations. Each peak uses the frames available on that channel.</p>
+        <p><a href="assets/local-times.png">See the daily results</a>. For field data, use a named zone such as <code>America/Los_Angeles</code> to follow clock changes. A skipped local time has no UTC start. A repeated time appears twice and counts as one date.</p>
+      </section>
+      <section id="detection">
+        <h2>Test detection in the recorded noise</h2>
+        <p>In <strong>Test detection</strong>, click <strong>Run paired injections</strong>. SeisSlate runs a fixed trigger on each unmodified two-second block, called a <em>sham</em>, then repeats the test on copies with a pulse added. This check uses unfiltered samples and runs independently of the optional hammer picker.</p>
+        <p>Read the first row in <a href="assets/test-detection.png">the injection results</a>. One of 29 lower-noise blocks in A already triggered. The weakest impulse triggered one additional block among the 28 <strong>Sham negatives</strong>. That makes <strong>Gain</strong> about 3.6%.</p>
+        <p>Compare shapes at the same peak amplitude. The rows reuse the same blocks. Adding the trials across rows would count the same time repeatedly. The test measures sensitivity to these pulses. Estimating missed natural events requires independent labels.</p>
+      </section>
+      <section id="influence">
+        <h2>Inspect models and stacks</h2>
+        <p>Open <strong>Inspect models and stacks</strong> and choose A. Select <strong>model</strong> or <strong>stack</strong>, click <strong>Save example…</strong>, then use <strong>Load CSV…</strong> to read that file back. Try both examples with different filenames.</p>
+        <ul>
+          <li><strong>Model.</strong> The example adds known offsets to the observed spectrum. The two predictions have root mean square errors of 1 and 2 dB. Omitting either frequency band leaves the error unchanged because each prediction has the same offset at every frequency.</li>
+          <li><strong>Stack.</strong> A stack combines correlation curves from multiple contributors. The score compares the two sides of zero lag. In the <a href="assets/stack-check.png">example stack</a>, removing the first contributor changes the score from +0.2 to −0.2. The sign depends on that contributor.</li>
+        </ul>
+        <p>These are illustrative values. For your own review, replace them with <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#inspect-models-and-stacks">predictions or correlations from your analysis</a>. Keep the window, units, frequencies or lag pairs consistent. A sign change alone cannot establish a propagation direction.</p>
+      </section>
+      <section id="save">
+        <h2>Save a comparison or export a table</h2>
+        <ul>
+          <li><strong>Keep a diagnostic result.</strong> Use <strong>Export table…</strong> in that tab before changing the settings. Save the input CSV too if you inspected models or stacks.</li>
+          <li><strong>Resume the review.</strong> Close Diagnostics and choose <strong>Save…</strong>. The JSON keeps the comparison settings and applied exclusions. Reopen the same recording folder, StationXML and observation file, then click <strong>Restore…</strong>.</li>
+          <li><strong>Share the original measurements.</strong> Use <strong>Export CSV…</strong> in the comparison window for the original A and B rows. Choose a new filename for each export.</li>
+        </ul>
+      </section>
+      <section id="field">
+        <h2>Use your own data</h2>
+        <p>For MiniSEED 2 recordings, start with <strong>Open folder…</strong>. Select a channel and UTC day, inspect the coverage, then set both windows. Attach your <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#add-environmental-observations">observations CSV</a> if you have a gauge or weather log. Check the clocks before interpreting a delay.</p>
+        <p>For a published spectrogram, choose <strong>Published grid…</strong>. The app expects a tab-separated matrix of dB values with regularly spaced Unix seconds across the top and frequencies in Hz down the side. You can compare the supplied timestamps and bins. Raw band power and pulse tests require waveforms.</p>
+        <p><a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#repeat-the-field-checks">Repeat the Hansbreen glacier and Nahal Eshtemoa river checks</a> with the public datasets, source credits and reference calculations.</p>
+      </section>
+    </main>
+  </div>
+  <footer>
+    <div class="wrap">
+      <span>SeisSlate desktop pilot</span>
+      <a href="index.html">Back to the user guide</a>
+      <a href="#top">Back to top ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

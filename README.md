@@ -2,9 +2,16 @@
 
 ![SeisSlate’s masked-interval icon beside two synthetic seismic traces, with the same hammer blow marked on each.](docs/assets/seisslate-header.png)
 
-SeisSlate is a desktop app for Windows and macOS. Open two MiniSEED 2 recordings and pick the arrival of the same hammer strike on each receiver’s waveform. Move a pick or mask a noisy interval to see how it affects the arrival time difference and the fitted line. Export picks to CSV or save a review that a colleague can reopen with the original recordings. The recordings stay unchanged.
+SeisSlate is a Windows and macOS desktop app for reviewing MiniSEED 2 recordings. Pick the same hammer strike on two receivers, or compare how seismic power changes over time on one channel. You can revise a pick, exclude a burst and export the results while keeping the original files intact.
 
-[Illustrated user guide](https://sardorsob.github.io/SeisSlate/) · [Install SeisSlate](#install-the-desktop-pilot) · [Try the synthetic example](#try-the-synthetic-example) · [Open MiniSEED](#open-miniseed-waveforms) · [Continuous Review](#compare-continuous-recordings) · [Detect hammer strikes](#detect-hammer-strikes-and-compare-picks) · [Import Snuffler or CSV picks](#import-pyrocko-snuffler-markers-or-csv-picks) · [Save and share](#save-and-share-a-review)
+[Install SeisSlate](#install-the-desktop-pilot) · [Illustrated user guide](https://sardorsob.github.io/SeisSlate/) · [Save and share](#save-and-share-a-review)
+
+| What do you have? | Where to start |
+| --- | --- |
+| A folder of recordings or a published spectrogram | [Compare continuous recordings](#compare-continuous-recordings) with optional gauge readings or a detector log. |
+| Two receivers recording the same strikes | [Open a pair](#open-miniseed-waveforms), [import picks](#import-pyrocko-snuffler-markers-or-csv-picks) or [review hammer suggestions](#detect-hammer-strikes-and-compare-picks). |
+| One trace with an event | [Compare the event with its background](docs/pilot-validation.md#single-channel-rms-review). |
+| No data yet | [Move a pick in the built-in example](#try-the-synthetic-example) or [try Continuous Review with sample files](https://sardorsob.github.io/SeisSlate/continuous-review.html). |
 
 ![SeisSlate showing two synthetic waveforms, the selected B01 arrival pair and the fitted line.](docs/assets/workbench.png)
 
@@ -45,7 +52,7 @@ python3.13 -m venv .venv
 
 For Finder launch, build the local macOS app from the checkout. [Build SeisSlate.app](docs/pilot-validation.md#build-a-local-macos-app)
 
-Automated checks passed on Apple Silicon macOS with offscreen Qt and on a [Windows Server 2025 runner](https://github.com/sardorsob/SeisSlate/actions/runs/51485984696). Manual [Windows workstation checks](docs/pilot-validation.md#windows-workstation) and field validation are pending.
+The [Windows x64 build check](https://github.com/sardorsob/SeisSlate/actions/runs/51687873141) opened and closed the packaged app and exercised all four Continuous Review diagnostics with synthetic inputs. The [public glacier and river checks](docs/pilot-validation.md#repeat-the-field-checks) used offscreen Qt on Apple Silicon macOS. Manual [Windows workstation checks](docs/pilot-validation.md#windows-workstation) remain open.
 
 ### Optional hammer detector
 
@@ -83,12 +90,18 @@ For a single recording, choose **Open single channel…** to [compare event and 
 
 ### Compare continuous recordings
 
-Choose **Continuous Review… → Open folder…** to inspect MiniSEED 2 files by channel and UTC day. This opens a separate window and keeps your current picks in place.
+[Follow the illustrated walkthrough](https://sardorsob.github.io/SeisSlate/continuous-review.html) or [download the synthetic example (ZIP, 25 KB)](https://sardorsob.github.io/SeisSlate/assets/continuous-example.zip). Extract the five files into one folder.
+
+Choose **File → Continuous Review… → Open folder…** to inspect MiniSEED 2 files by channel and UTC day. You can start without picks or a hammer detector. For a tab-separated spectrogram, choose **Published grid…** instead. A published grid supports comparisons of the supplied dB values. Raw band power and pulse tests require waveforms.
 
 1. Select a day and use **Intervals…** to jump to a gap or overlap. Load **StationXML…** if you have the instrument metadata.
 2. Select a channel and day, enter two start times, choose a duration and frequency band, then click **Compare**. Zoom either spectrogram to inspect the same elapsed time in both windows.
 3. Use **Observations CSV…** to put river depth, bedload or another series below the plots. **Details…** shows the original observation times, units and measurement methods.
 4. Click **Diagnostics…** below the plots to [check what changes the result](docs/pilot-validation.md#check-what-changes-the-result). Drag across a burst to preview its effect, compare the same local hour across dates, test synthetic pulses against the recorded noise, or inspect which band or stack member matters most.
+
+![Continuous Review showing a short burst in A, a steady 12 Hz signal in B and synthetic depth readings below both spectrograms.](docs/assets/continuous-review.png)
+
+**In the example**, A has the tallest peak. B has about 48% more power across the full minute in the 2–20 Hz band. [Preview a four-second exclusion](https://sardorsob.github.io/SeisSlate/continuous-review.html#bursts) to see how much the burst contributes.
 
 You can also [check event counts against detector uptime](docs/pilot-validation.md#count-detections-during-known-detector-uptime) with a catalogue and run log. The [Continuous Review guide](docs/pilot-validation.md#continuous-review) explains the CSV columns, missing results, and how to repeat the Hansbreen glacier and Eshtemoa river checks.
 
@@ -139,6 +152,10 @@ A fitted line needs at least two included, confirmed pairs with picks on recorde
 The separate Ellsworth Glacier worksheet lets you mark the visible start and end of a signal by channel and frequency band. It keeps partial and ambiguous picks visible and reports elapsed time when both ordered boundaries share one uninterrupted stretch of processed data. The pilot guide explains how to retrieve the public data, launch the worksheet, and repeat the review with Snuffler and ObsPy. [Ellsworth Glacier pilot](docs/pilot-validation.md#review-signal-boundaries-at-ellsworth-glacier)
 
 ## Save and share a review
+
+**Continuous Review** has its own **Save…** and **Restore…** controls. The JSON keeps the comparison settings and applied exclusions. Reopen the same inputs before restoring it. Use **Export CSV…** for the original A and B measurements or **Export table…** inside a diagnostic tab for its results.
+
+### Picks and single-channel reviews
 
 - Use **Save review…** to save a reopenable JSON session with the applied picks, decisions, masks, and edit history. Keep the referenced MiniSEED recordings alongside it. If a file moves, **Open review…** can relink it to a copy whose bytes match the original.
 - After **Apply**, use **Export picks CSV…** for a spreadsheet of picks, lags, distances, fit inclusion and fit results. The **File** menu also has **Export evidence CSV…** for pick evidence and **Export RMS review CSV…** for single-channel results.

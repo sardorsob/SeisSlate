@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SeisSlate user guide | MiniSEED waveform viewer and seismic arrival picker</title>
-  <meta name="description" content="Open MiniSEED recordings in SeisSlate, pick seismic arrivals, compare hammer strikes across two receivers and export reviewed picks to CSV. Includes a worked example.">
+  <title>SeisSlate guide | MiniSEED arrival picks and continuous recordings</title>
+  <meta name="description" content="Review MiniSEED waveforms in SeisSlate. Pick hammer arrivals, compare spectrograms and check how a short burst affects band power with two worked examples.">
   <link rel="canonical" href="https://sardorsob.github.io/SeisSlate/">
   <link rel="icon" type="image/png" href="assets/seisslate.png">
   <link rel="stylesheet" href="assets/guide.css">
   <meta property="og:title" content="SeisSlate user guide">
-  <meta property="og:description" content="Follow a hammer strike across two seismic recordings and see how a one-sample edit changes the measured delay.">
+  <meta property="og:description" content="Follow one hammer strike across two receivers or compare two minutes of continuous seismic data with a synthetic gauge log.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sardorsob.github.io/SeisSlate/">
   <meta property="og:image" content="https://sardorsob.github.io/SeisSlate/assets/workbench.png">
@@ -23,6 +23,7 @@
       <span class="edition">User guide</span>
       <nav aria-label="Quick links">
         <a href="#install">Install</a>
+        <a href="continuous-review.html">Continuous Review</a>
         <a href="https://github.com/sardorsob/SeisSlate">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
     </div>
@@ -33,6 +34,7 @@
       <ol>
         <li><a href="#overview">The workbench</a></li>
         <li><a href="#install">Install SeisSlate</a></li>
+        <li><a href="#continuous">Continuous Review</a></li>
         <li><a href="#example">Move a pick</a></li>
         <li><a href="#masks">Mask an interval</a></li>
         <li><a href="#recordings">Open MiniSEED</a></li>
@@ -42,14 +44,18 @@
     </nav>
     <main id="guide">
       <section id="overview">
-        <h1>Pick seismic arrivals in MiniSEED</h1>
-        <p class="lead">Mark the same hammer strike on two recordings. Move one pick by a single sample and watch the measured delay change.</p>
+        <h1>Review MiniSEED waveforms in SeisSlate</h1>
+        <p class="lead">Follow a hammer strike across two receivers or compare the frequency content of two intervals on one channel. Your original recordings stay unchanged.</p>
+        <ul class="routes">
+          <li><a href="#example">Pick a hammer arrival</a><span>Start with the built-in example and move a pick by one sample.</span></li>
+          <li><a href="continuous-review.html">Compare continuous recordings</a><span>Open a folder, check the spectrograms and measure the effect of a burst.</span></li>
+        </ul>
         <figure>
           <a href="assets/workbench.png"><img src="assets/workbench.png" width="1320" height="975" alt="SeisSlate workbench with both receiver traces, blow B01 selected in the table and a plot of distance difference against arrival lag."></a>
           <figcaption><strong>Paired review.</strong> The lower trace shows the first arrival 40 ms before the upper trace. The circled point represents the same strike on the fit plot. <a href="assets/workbench.png">View full size</a></figcaption>
         </figure>
         <p>SeisSlate is a desktop app for Windows and macOS. It reads MiniSEED 2 files with ObsPy and uses Pyrocko Snuffler for waveform navigation. A <em>pick</em> marks the sample where you think the signal arrived. You can revise that choice without changing the recording.</p>
-        <p>Start with the <a href="#example">synthetic example</a> to check your setup, or <a href="#recordings">open your own recordings</a>. The screenshots show the Qt app running on macOS with synthetic recordings. Manual Windows workstation checks and field validation are pending.</p>
+        <p>Already have recordings? <a href="#recordings">Open a pair or a single channel</a>, or <a href="continuous-review.html#field">compare continuous data</a>. The screenshots use synthetic recordings in the desktop app on macOS.</p>
       </section>
 
       <section id="install">
@@ -61,7 +67,17 @@
         <p>Install Git and Python 3.13. On Windows, use x64 Python. In PowerShell or Terminal, run the following commands once.</p>
         <pre><code>git clone https://github.com/sardorsob/SeisSlate.git
 cd SeisSlate</code></pre>
-        <p>Continue with the <a href="https://github.com/sardorsob/SeisSlate#windows">Windows PowerShell commands</a> or the <a href="https://github.com/sardorsob/SeisSlate#macos">macOS Terminal commands</a>. To run the detector from source, also install the <a href="https://github.com/sardorsob/SeisSlate#optional-hammer-detector">hammer picker</a>. You can complete the next two exercises without it.</p>
+        <p>Continue with the <a href="https://github.com/sardorsob/SeisSlate#windows">Windows PowerShell commands</a> or the <a href="https://github.com/sardorsob/SeisSlate#macos">macOS Terminal commands</a>. To run the detector from source, also install the <a href="https://github.com/sardorsob/SeisSlate#optional-hammer-detector">hammer picker</a>. The built-in example and Continuous Review work with the desktop installation alone.</p>
+      </section>
+
+      <section id="continuous">
+        <h2>Compare continuous recordings</h2>
+        <p>Choose <strong>File → Continuous Review…</strong> to inspect a folder of MiniSEED files without importing arrival picks. Select a channel and day, check gaps and overlaps, then compare two equal-length windows. Add gauge readings or a detector log to see what happened during each interval.</p>
+        <figure>
+          <a href="continuous-review.html#compare"><img loading="lazy" src="assets/continuous-review.png" width="1280" height="915" alt="Two minutes of waveforms, spectrograms and synthetic water depth readings. The left trace has a burst near 40 seconds."></a>
+          <figcaption><strong>Which minute has more power?</strong> A has the tallest peak. B has a stronger sustained signal in the selected band. <a href="assets/continuous-review.png">View full size</a></figcaption>
+        </figure>
+        <p><a href="continuous-review.html">Try the Continuous Review walkthrough</a> with the <a href="assets/continuous-example.zip" download>synthetic recordings and logs</a>. Use <strong>Diagnostics…</strong> to <a href="continuous-review.html#bursts">exclude a burst</a>, <a href="continuous-review.html#dates">compare local times</a>, <a href="continuous-review.html#detection">test pulse detection</a> or <a href="continuous-review.html#influence">inspect models and stacks</a>.</p>
       </section>
 
       <section id="example">
@@ -104,6 +120,7 @@ cd SeisSlate</code></pre>
 
       <section id="recordings">
         <h2>Open your own MiniSEED files</h2>
+        <p>For a folder of continuous recordings, use <a href="continuous-review.html">Continuous Review</a>. Follow these steps when you want to pair arrivals on two receivers.</p>
         <p>Choose <strong>Open pair…</strong> and select two recordings with distinct trace IDs. Check that segments within each selected track do not overlap. Choose <strong>Analyze…</strong>.</p>
         <h3>Where do the first picks come from?</h3>
         <ul>
@@ -136,6 +153,7 @@ cd SeisSlate</code></pre>
 
       <section id="save">
         <h2>Save a review or export picks</h2>
+        <p>For continuous recordings, use the <a href="continuous-review.html#save">comparison and diagnostic exports</a>. For arrival picks, use the controls in the main workbench.</p>
         <p><strong>To resume work</strong>, apply any changes you want to keep, then choose <strong>Save review…</strong>. Keep the JSON session and the original MiniSEED files together. Use <strong>Open review…</strong> to return to the picks, masks and edit history.</p>
         <p><strong>To share a table</strong>, choose <strong>Export picks CSV…</strong>. The export includes arrival times, lags, distances, fit membership and fit results. To share the reasoning behind individual picks, also use <strong>File → Export evidence CSV…</strong>.</p>
         <p><a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#relocate-a-review">Verify a review on another computer</a></p>

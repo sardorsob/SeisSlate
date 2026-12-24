@@ -1,13 +1,13 @@
 # SeisSlate pilot validation for MiniSEED waveforms and arrival picks
 
-After you [install SeisSlate](../README.md#install-the-desktop-pilot), use this guide to check how edits affect picks, arrival time differences and fitted lines.
+After you [install SeisSlate](../README.md#install-the-desktop-pilot), use these examples to check arrival picks, fitted lines, spectral measurements and detection counts against known inputs.
 
 - **Two receivers** — [Analyze MiniSEED recordings](#analyze-your-own-miniseed), [review hammer detections](#review-suggested-hammer-picks) or [check the evidence for a pick](#raw-pick-evidence).
 - **Existing picks** — [Import Pyrocko Snuffler markers](#import-existing-marker-text) or [load paired arrivals from CSV](#import-paired-picks-from-a-csv).
-- **Continuous recordings** — [Inspect coverage and compare spectra with field observations](#continuous-review).
+- **Continuous recordings** — [Inspect coverage and compare spectra](#continuous-review), [try the four diagnostics](#check-what-changes-the-result) or [repeat the field checks](#repeat-the-field-checks).
 - **One channel** — [Compare event and background RMS](#single-channel-rms-review) and [check the calculation independently](#independent-rms-reference).
 
-Use the synthetic recordings first. Their [manifest](../fixtures/synthetic/expected.json) specifies the arrivals, source hashes and reference fits. Record the SeisSlate commit, Python and dependency versions, operating system, run date, sample count, and the outcome of each check.
+For paired arrivals, use the built-in synthetic recordings first. Their [manifest](../fixtures/synthetic/expected.json) specifies the arrivals, source hashes and reference fits. Record the SeisSlate commit, Python and dependency versions, operating system, run date, sample count, and the outcome of each check.
 
 ## Synthetic review
 
@@ -109,6 +109,15 @@ Choose **Apply** before saving or exporting a change you intend to keep.
 ## Continuous Review
 
 Use **File → Continuous Review…** to compare two equal-length windows on one channel. To follow a flood or a change in glacier noise, start with a window of interest and a quieter window from the same instrument. The comparison leaves the original files and the current pick review unchanged.
+
+### Try a two-minute comparison
+
+[Download the synthetic example](https://sardorsob.github.io/SeisSlate/assets/continuous-example.zip) or extract `docs/assets/continuous-example.zip` from your checkout. The [illustrated walkthrough](https://sardorsob.github.io/SeisSlate/continuous-review.html) shows the expected plots. The example uses invented stations and observations.
+
+1. Choose **Open folder…** and select the extracted folder. Select `XX.R01..EHZ` on January 1, 2024. Load `stations.xml` with **StationXML…** and `observations.csv` with **Observations CSV…**.
+2. Choose **Depth**. Compare 60 seconds starting at `2024-01-01T12:00:00Z` and `2024-01-01T12:01:00Z` over 2–20 Hz. Expect 59 frames per window, band powers of about 1,184.6 and 1,757.5 raw units squared, and a B/A ratio of 1.4837.
+3. Select **Events** and click **Compare** again. The log gives one eligible detection in 30 live seconds for A and one in 60 live seconds for B. The two rates differ even though the counts match.
+4. Return to **Depth** and click **Compare → Diagnostics… → Exclude bursts**. In A, preview seconds 38–42 with a reason and a quiet start of 10 seconds. Both alternatives retain 54 frames and 56 usable seconds. Expect 533.7 raw units squared after excluding the burst and 1,245.9 after excluding the quiet interval instead.
 
 ### Inspect the recording folder
 
@@ -316,7 +325,9 @@ Get-Content -LiteralPath $report
 $check.ExitCode
 ```
 
-Expect exit code `0`, a `passed` result, the `windows` Qt backend, and hammer onsets at sample 2600 on Original and 2507 on Calibration. Those indices belong to different recording start times. They check the software on known inputs. Field accuracy requires a separate comparison with reviewed recordings.
+Expect exit code `0`, a `passed` result, the `windows` Qt backend, `continuous_diagnostics` set to `passed`, and hammer onsets at sample 2600 on Original and 2507 on Calibration. Those indices belong to different recording start times. They check the software on known inputs. Field accuracy requires a separate comparison with reviewed recordings.
+
+The [Windows x64 run](https://github.com/sardorsob/SeisSlate/actions/runs/51687873141) checked that the packaged app opened and closed normally. Its synthetic comparison applied an exclusion, checked a local date, ran paired injections and displayed a stack example. The separate Windows test suite also checked model imports. The [public glacier and river checks](#repeat-the-field-checks) ran locally on macOS.
 
 ## Windows workstation
 
