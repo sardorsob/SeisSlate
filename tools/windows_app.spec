@@ -22,6 +22,7 @@ datas += collect_data_files(
     "obspy",
     includes=[
         "RELEASE-VERSION",
+        "io/stationxml/data/*.xsd",
         "imaging/data/pqlx.npz",
         "imaging/data/viridis.npz",
         "imaging/data/viridis_white.npy",
@@ -48,12 +49,17 @@ analysis = Analysis(
         "fluvial_seismology.scripts.processing.hammer_picker",
         # ObsPy resolves MiniSEED, bandpass, detrend and Hann taper through entry points.
         "obspy.io.mseed.core",
+        "obspy.io.stationxml.core",
         "obspy.signal.filter",
         "scipy.signal",
         "scipy.signal.windows",
     ],
-    # ObsPy loads RELEASE-VERSION and colormap data relative to these source files.
-    module_collection_mode={"obspy.core.util.version": "py", "obspy.imaging.cm": "py"},
+    # ObsPy locates RELEASE-VERSION, colormaps and StationXML schemas via inspect.getfile().
+    module_collection_mode={
+        "obspy.core.util.version": "py",
+        "obspy.imaging.cm": "py",
+        "obspy.io.stationxml.core": "py",
+    },
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(

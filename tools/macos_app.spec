@@ -20,7 +20,7 @@ datas = [(str(assets / "seisslate.png"), "seisslate/assets")]
 for filename in ("baseline.csv", "expected.json", "original.mseed", "calibration.mseed"):
     datas.append((str(synthetic / filename), "fixtures/synthetic"))
 datas += collect_data_files("pyrocko")
-datas += collect_data_files("obspy", includes=["RELEASE-VERSION"])
+datas += collect_data_files("obspy", includes=["RELEASE-VERSION", "io/stationxml/data/*.xsd"])
 for distribution in ("seisslate", "obspy", "pyrocko", "PyQt5", "numpy", "matplotlib"):
     datas += copy_metadata(distribution)
 
@@ -29,7 +29,7 @@ analysis = Analysis(
     pathex=[str(root)],
     datas=datas,
     # ObsPy discovers the MiniSEED plugin through entry points and its C library through ctypes.
-    hiddenimports=["obspy.io.mseed.core"],
+    hiddenimports=["obspy.io.mseed.core", "obspy.io.stationxml.core"],
     binaries=collect_dynamic_libs("obspy", search_patterns=["mseed.*.so"]),
     # ObsPy finds RELEASE-VERSION using this module's on-disk source path.
     module_collection_mode={"obspy.core.util.version": "py"},

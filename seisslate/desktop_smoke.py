@@ -211,6 +211,113 @@ def _exercise_hammer(wb, report, workspace, selections):
     }
 
 
+def _exercise_continuous(wb, report, workspace, selections):
+    import numpy as np
+    from obspy import Trace, UTCDateTime
+    from obspy.core.inventory import Channel, Inventory, Network, Station
+    from obspy.core.inventory.response import CoefficientsTypeResponseStage, InstrumentSensitivity, Response
+    from PyQt5.QtWidgets import QFileDialog
+
+    from .continuous import utc
+
+    report["stage"] = "continuous-fixture"
+    folder = workspace / "Continuous é"
+    folder.mkdir()
+    start = UTCDateTime(2000, 1, 1)
+    # Four seconds each of a 10 Hz sine at 40 Hz. Doubling amplitude quadruples power.
+    tone = np.tile(np.array([0, 1, 0, -1], dtype=np.int32), 40)
+    trace = Trace(np.concatenate((tone, 2 * tone)), header={
+        "network": "XX", "station": "TEST", "channel": "EHZ", "sampling_rate": 40, "starttime": start,
+    })
+    trace.write(str(folder / "tones.mseed"), format="MSEED")
+    response = Response(
+        instrument_sensitivity=InstrumentSensitivity(1, 1, "M/S", "COUNTS"),
+        response_stages=[CoefficientsTypeResponseStage(
+            1, 1, 1, "M/S", "COUNTS", "DIGITAL", numerator=[1], denominator=[])],
+    )
+    channel = Channel("EHZ", "", 0, 0, 0, 0, start_date=start, sample_rate=40, response=response)
+    station = Station("TEST", 0, 0, 0, channels=[channel])
+    xml = workspace / "station.xml"
+    Inventory([Network("XX", stations=[station])], source="SeisSlate smoke", created=start).write(
+        str(xml), format="STATIONXML")
+    observations = workspace / "stage.csv"
+    observations.write_text("utc,series,value,unit,method\n2000-01-01T00:00:01Z,stage,1,m,manual\n"
+                            "2000-01-01T00:00:05Z,stage,2,m,manual\n", encoding="utf-8")
+    saved = workspace / "comparison.json"
+    exported = workspace / "measurements.csv"
+    selections["Open StationXML"] = xml
+    selections["Open observations with utc, series, value, unit, method"] = observations
+    selections["Restore comparison for these inputs"] = saved
+    selections["Save to a new file"] = saved
+
+    history = wb.history
+    revision = history.current
+    wb.continuous_action.trigger()
+    view = wb.continuous
+    _require(view is not None and view.isVisible(), "Continuous Review did not open.")
+
+    def run(button):
+        button.click()
+        _wait_for(view, lambda: not view.busy, "Continuous Review timed out.")
+        _require(view.result is not None, view.status.text())
+        return view.result
+
+    report["stage"] = "continuous-open-folder"
+    directory = QFileDialog.getExistingDirectory
+    try:
+        setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *_: str(folder)))
+        raw = run(view.folder_button)
+    finally:
+        setattr(QFileDialog, "getExistingDirectory", directory)
+    _require(raw.ratio is None and all(w.power is not None for w in raw.pair),
+             "Expected measured raw power and a withheld ratio before StationXML.")
+    report["stage"] = "continuous-stationxml"
+    verified = run(view.xml_button)
+    _require(verified.ratio is not None and isclose(verified.ratio, 4), view.status.text())
+    report["stage"] = "continuous-observations"
+    result = run(view.csv_button)
+    choice = view.choice
+    axes = view.figure.axes
+    _require(len(axes) == 7 and view.canvas.isVisible(), "Missing Continuous Review plots.")
+    for i, (window, expected) in enumerate(zip(result.pair, (0.5, 2.0))):
+        _require(window.power is not None and isclose(window.power, expected)
+                 and np.array_equal(axes[i].lines[0].get_ydata(), trace.data[i*160:(i+1)*160])
+                 and np.argmax(axes[i+2].images[0].get_array(), axis=0).tolist() == [20, 20, 20]
+                 and axes[i+4].lines[0].get_ydata().tolist() == [i+1],
+                 f"Incorrect power, waveform, spectrogram or observation in window {i}.")
+
+    report["stage"] = "continuous-export"
+    view.save_button.click()
+    _require(saved.is_file(), view.status.text())
+    selections["Save to a new file"] = exported
+    view.export_button.click()
+    _require(exported.is_file(), view.status.text())
+    with exported.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    _require([row["window"] for row in rows] == ["A", "B"] and all(
+        isclose(float(row["raw_band_power"]), expected) and isclose(float(row["ratio_b_a"]), 4)
+        and row["observations"] == "1" for row, expected in zip(rows, (0.5, 2.0))),
+        "Continuous export did not reproduce the two measurements.")
+
+    report["stage"] = "continuous-gap"
+    view.b.setText(utc((start + 5).ns))
+    gap = run(view.compare_button)
+    _require(gap.pair[0].power is not None and gap.pair[1].power is None and "1 s gap" in gap.pair[1].status
+             and gap.ratio is None and "withheld" in view.status.text(), view.status.text())
+    report["stage"] = "continuous-restore"
+    restored = run(view.restore_button)
+    _require(view.choice == choice and restored.ratio == result.ratio
+             and all((a.power, a.observations) == (b.power, b.observations)
+                     for a, b in zip(restored.pair, result.pair)), view.status.text())
+    view.close()
+    _require(wb.history is history and history.current == revision and history.draft is None,
+             "Continuous Review changed the paired review.")
+    report["continuous"] = {
+        "status": "passed", "saved_and_reopened": True, "gap_withheld": True, "observations": True,
+        "stationxml": True, "export": True, "power": [w.power for w in restored.pair], "ratio_b_a": restored.ratio,
+    }
+
+
 def _exercise_ui(wb, report, expected, receiver_ids, workspace, selections):
     from PyQt5.QtCore import qVersion
     from PyQt5.QtWidgets import QApplication, QMessageBox
@@ -278,6 +385,7 @@ def _exercise_ui(wb, report, expected, receiver_ids, workspace, selections):
     report["paired"]["saved_and_reopened"] = True
 
     _exercise_hammer(wb, report, workspace, selections)
+    _exercise_continuous(wb, report, workspace, selections)
 
     report["stage"] = "single-channel-rms"
     calibration_identity = receiver_ids["calibration"]
@@ -342,7 +450,8 @@ def exercise(report):
         open_file, save_file, timing = QFileDialog.getOpenFileName, QFileDialog.getSaveFileName, QInputDialog.getMultiLineText
         try:
             setattr(QFileDialog, "getOpenFileName", staticmethod(lambda _parent, title, *_: (str(selections[title]), "")))
-            setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *_: (str(selections["Open review"]), "")))
+            setattr(QFileDialog, "getSaveFileName", staticmethod(
+                lambda _parent, title, *_: (str(selections.get(title, selections["Open review"])), "")))
             setattr(QInputDialog, "getMultiLineText", staticmethod(lambda *_: ("", True)))
             launch_workbench(check=lambda wb: _exercise_ui(wb, report, expected, receiver_ids, workspace, selections))
         finally:

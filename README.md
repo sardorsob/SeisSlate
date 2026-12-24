@@ -4,7 +4,7 @@
 
 SeisSlate is a desktop app for Windows and macOS. Open two MiniSEED 2 recordings and pick the arrival of the same hammer strike on each receiver’s waveform. Move a pick or mask a noisy interval to see how it affects the arrival time difference and the fitted line. Export picks to CSV or save a review that a colleague can reopen with the original recordings. The recordings stay unchanged.
 
-[Illustrated user guide](https://sardorsob.github.io/SeisSlate/) · [Install SeisSlate](#install-the-desktop-pilot) · [Try the synthetic example](#try-the-synthetic-example) · [Open MiniSEED](#open-miniseed-waveforms) · [Detect hammer strikes](#detect-hammer-strikes-and-compare-picks) · [Import Snuffler or CSV picks](#import-pyrocko-snuffler-markers-or-csv-picks) · [Save and share](#save-and-share-a-review)
+[Illustrated user guide](https://sardorsob.github.io/SeisSlate/) · [Install SeisSlate](#install-the-desktop-pilot) · [Try the synthetic example](#try-the-synthetic-example) · [Open MiniSEED](#open-miniseed-waveforms) · [Continuous Review](#compare-continuous-recordings) · [Detect hammer strikes](#detect-hammer-strikes-and-compare-picks) · [Import Snuffler or CSV picks](#import-pyrocko-snuffler-markers-or-csv-picks) · [Save and share](#save-and-share-a-review)
 
 ![SeisSlate showing two synthetic waveforms, the selected B01 arrival pair and the fitted line.](docs/assets/workbench.png)
 
@@ -80,6 +80,16 @@ The example also includes a missing arrival at a recording gap. Use the full wal
 Choose **Open pair…** and select two recordings with distinct trace IDs. Check that segments within each selected track do not overlap. Choose **Analyze…** to see what the review needs. To pick arrivals manually, choose **Add blow…** and mark the same strike on both receivers. Apply each edit you want to keep.
 
 For a single recording, choose **Open single channel…** to [compare event and background amplitudes](docs/pilot-validation.md#single-channel-rms-review).
+
+### Compare continuous recordings
+
+Choose **Continuous Review… → Open folder…** to inspect MiniSEED 2 files by channel and UTC day. This opens a separate window and keeps your current picks in place.
+
+1. Select a day and use **Intervals…** to jump to a gap or overlap. Load **StationXML…** if you have the instrument metadata.
+2. Select a channel and day, enter two start times, choose a duration and frequency band, then click **Compare**. Zoom either spectrogram to inspect the same elapsed time in both windows.
+3. Use **Observations CSV…** to put river depth, bedload or another series below the plots. **Details…** shows the original observation times, units and measurement methods.
+
+You can also [check event counts against detector uptime](docs/pilot-validation.md#count-detections-during-known-detector-uptime) with a catalogue and run log. The [Continuous Review guide](docs/pilot-validation.md#continuous-review) explains the CSV columns, missing results, and how to repeat the Hansbreen glacier and Eshtemoa river checks.
 
 ### Detect hammer strikes and compare picks
 
