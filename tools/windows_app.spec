@@ -22,6 +22,7 @@ datas += collect_data_files(
     "obspy",
     includes=[
         "RELEASE-VERSION",
+        "io/stationxml/data/*.xsd",
         "imaging/data/pqlx.npz",
         "imaging/data/viridis.npz",
         "imaging/data/viridis_white.npy",
@@ -48,6 +49,7 @@ analysis = Analysis(
         "fluvial_seismology.scripts.processing.hammer_picker",
         # ObsPy resolves MiniSEED, bandpass, detrend and Hann taper through entry points.
         "obspy.io.mseed.core",
+        "obspy.io.stationxml.core",
         "obspy.signal.filter",
         "scipy.signal",
         "scipy.signal.windows",

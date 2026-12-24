@@ -103,3 +103,21 @@ class ContinuousIndexTests(unittest.TestCase):
             self.assertEqual(sum(len(call.args[0].getvalue()) for call in decode.call_args_list), 512)
             self.assertLess(512, path.stat().st_size)
         np.testing.assert_equal(index.window(CHANNEL, EPOCH, EPOCH + 170 * MS, 1000), np.arange(170))
+
+    def test_adjacent_files_and_interleaved_channels_preserve_all_subwindows(self):
+        path = self.folder / "day1.mseed"
+        write_source(path, [(-3 * MS, 1000, [0, 1]), (-MS, 1000, [2])])
+        other = self.folder / "sidecar.mseed"
+        write_source(other, [(-3 * MS, 1000, [10, 11, 12])])
+        alternate = other.read_bytes().replace(b"ORIG ", b"TEST ")
+        first = path.read_bytes()
+        path.write_bytes(first[:256] + alternate + first[256:])
+        other.unlink()
+        write_source(self.folder / "day2.mseed", [(0, 1000, [3, 4, 5])])
+        index = self.api.scan_folder(self.folder)
+        self.assertEqual(len(index.runs), 3)
+        np.testing.assert_equal(index.window("XX.TEST..EHZ", EPOCH - 3 * MS, EPOCH, 1000), [10, 11, 12])
+        for left in range(6):
+            for right in range(left + 1, 7):
+                data = index.window(CHANNEL, EPOCH + (left - 3) * MS, EPOCH + (right - 3) * MS, 1000)
+                np.testing.assert_equal(data, np.arange(left, right))
