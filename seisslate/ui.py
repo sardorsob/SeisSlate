@@ -148,6 +148,7 @@ class Workbench(qc.QObject):
         toolbar.addSeparator()
         for name, label, method in (
             ("open_pair_action", "Open pair…", self.open_pair),
+            ("continuous_action", "Continuous Review…", self.open_continuous),
             ("open_single_action", "Open single channel…", self.open_single),
             ("open_session_action", "Open review…", self.open_review),
             ("example_action", "Synthetic example", self.open_example),
@@ -163,6 +164,8 @@ class Workbench(qc.QObject):
         self.export_action.setToolTip("Export the applied picks and fit results as a spreadsheet CSV.")
         file_menu.addSeparator()
         file_menu.addAction(self.analyze_action)
+        file_menu.addAction(self.continuous_action)
+        self.continuous = None
         self.hammer_action = file_menu.addAction("Suggest picks…")
         self.hammer_action.triggered.connect(self.wrap(self.suggest_picks))
         self.hammer_rescan_action = file_menu.addAction("Rescan last hammer window")
@@ -1244,6 +1247,15 @@ class Workbench(qc.QObject):
             return
         state = ReviewState(blows=(), receivers=tuple(receivers), timing_evidence=evidence.strip())
         self.set_session(catalog, ReviewHistory(state))
+
+    def open_continuous(self):
+        from .continuous_view import ContinuousReview
+
+        if self.continuous is None:
+            self.continuous = ContinuousReview(self.window)
+        self.continuous.showNormal()
+        self.continuous.raise_()
+        self.continuous.activateWindow()
 
     def open_single(self):
         self._cancel_recording_load()

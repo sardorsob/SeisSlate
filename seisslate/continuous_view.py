@@ -1,0 +1,386 @@
+"""Modeless continuous recording review alongside the Snuffler workbench."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.figure import Figure
+from PyQt5 import QtCore as qc, QtWidgets as qw
+
+from .continuous import Grid, NS, read_grid, read_tracks, utc
+from .continuous_index import Index, scan_folder
+from .continuous_metadata import read_metadata
+from .continuous_plot import draw
+from .continuous_review import Inputs, Selection, compare, days, export, restore, save
+from .sources import utc_ns
+
+
+class _Relay(qc.QObject):
+    done = qc.pyqtSignal(object)
+
+
+class _Read(qc.QRunnable):
+    def __init__(self, task, relay):
+        super().__init__()
+        self.task = task
+        self.relay = relay
+
+    def run(self):
+        try:
+            value = self.task()
+        except Exception as error:
+            value = error.with_traceback(None)
+        self.relay.done.emit(value)
+
+
+def _label(text=""):
+    label = qw.QLabel(text)
+    label.setTextFormat(qc.Qt.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
+def _button(row, text, action):
+    button = qw.QPushButton(text)
+    button.clicked.connect(action)
+    row.addWidget(button)
+    return button
+
+
+class ContinuousReview(qw.QMainWindow):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Continuous Review — SeisSlate")
+        self.resize(1170, 820)
+        self.busy = False
+        self.inputs = self.result = None
+        self.relay = _Relay()
+        self.relay.done.connect(self._finish)
+        self.body = qw.QWidget()
+        self.setCentralWidget(self.body)
+        layout = qw.QVBoxLayout(self.body)
+        layout.setSpacing(6)
+        files = qw.QHBoxLayout()
+        layout.addLayout(files)
+        self.folder_button = _button(files, "Open folder…", self._folder)
+        _button(files, "Published grid…", lambda: self._open("grid"))
+        self.xml_button = _button(files, "StationXML…", lambda: self._open("xml"))
+        self.csv_button = _button(files, "Observations CSV…", lambda: self._open("csv"))
+        self.issues = _button(files, "Scan issues", self._issues)
+        self.issues.hide()
+        files.addStretch()
+        self.restore_button = _button(files, "Restore…", lambda: self._open("json"))
+        self.save_button = _button(files, "Save…", lambda: self._write(False))
+        self.export_button = _button(files, "Export CSV…", lambda: self._write(True))
+        self.source = _label("Open a MiniSEED folder or a published time–frequency grid to begin.")
+        layout.addWidget(self.source)
+        self.table = qw.QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ["Channel", "Day (UTC)", "Rate (Hz)", "Recorded (s)", "Gap (s)", "Overlap (s)", "Metadata"])
+        self.table.setSelectionBehavior(qw.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(qw.QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(qw.QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(qw.QHeaderView.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(23)
+        self.table.setAlternatingRowColors(True)
+        self.table.setMaximumHeight(128)
+        self.table.currentCellChanged.connect(self._row)
+        layout.addWidget(self.table)
+        self.table.hide()
+        self.form = qw.QGroupBox("Comparison windows")
+        layout.addWidget(self.form)
+        grid = qw.QGridLayout(self.form)
+        self.a, self.b = qw.QLineEdit(), qw.QLineEdit()
+        self.duration = qw.QSpinBox()
+        self.duration.setRange(2, 86400)
+        self.duration.setValue(60)
+        self.duration.setSuffix(" s")
+        self.low, self.high = qw.QDoubleSpinBox(), qw.QDoubleSpinBox()
+        self.series = qw.QComboBox()
+        self.series.setMinimumWidth(135)
+        self.series.setSizeAdjustPolicy(qw.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.band = _label("Band (Hz)")
+        for i, field in enumerate((self.a, self.b)):
+            field.setPlaceholderText("YYYY-MM-DDThh:mm:ssZ")
+            field.setMinimumWidth(218)
+            field.textChanged.connect(self._dirty)
+            field.returnPressed.connect(self.run)
+            grid.addWidget(_label("AB"[i] + " start UTC"), i, 0)
+            grid.addWidget(field, i, 1)
+        grid.addWidget(_label("Length"), 0, 2)
+        grid.addWidget(self.duration, 0, 3)
+        grid.addWidget(self.band, 1, 2)
+        for i, box in enumerate((self.low, self.high)):
+            box.setRange(0, 1e6)
+            box.setDecimals(3)
+            box.setValue((2, 20)[i])
+            box.setSingleStep(0.5)
+            box.valueChanged.connect(self._dirty)
+            grid.addWidget(box, 1, 3+i)
+        grid.addWidget(_label("Observations"), 0, 5)
+        grid.addWidget(self.series, 1, 5)
+        self.compare_button = qw.QPushButton("Compare")
+        self.compare_button.clicked.connect(self.run)
+        grid.addWidget(self.compare_button, 1, 6)
+        self.duration.valueChanged.connect(self._dirty)
+        self.series.currentIndexChanged.connect(self._dirty)
+        self.summary = _label()
+        layout.addWidget(self.summary)
+        self.figure = Figure(layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas.setMinimumHeight(245)
+        layout.addWidget(self.canvas, 1)
+        self.nav = NavigationToolbar2QT(self.canvas, self, coordinates=False)
+        layout.addWidget(self.nav)
+        self.status = _label()
+        layout.addWidget(self.status)
+        self._dirty()
+        self.form.setEnabled(False)
+        for button in (self.xml_button, self.csv_button, self.restore_button):
+            button.setEnabled(False)
+        self.figure.text(0.5, 0.54, "Compare two windows on a shared time scale", ha="center", fontsize=15)
+        self.figure.text(0.5, 0.46, "Select a recording folder above to inspect UTC coverage and metadata.",
+                         ha="center", color="#465563")
+
+    def _work(self, message, task, receive):
+        if self.busy:
+            return
+        self.busy = True
+        self.receive = receive
+        self.body.setEnabled(False)
+        self.status.setText(message)
+        qc.QThreadPool.globalInstance().start(_Read(task, self.relay))
+
+    @qc.pyqtSlot(object)
+    def _finish(self, result):
+        self.busy = False
+        self.body.setEnabled(True)
+        try:
+            if isinstance(result, Exception):
+                raise result
+            self.receive(result)
+        except Exception as error:
+            self.status.setText(f"Could not complete the action. {error}")
+
+    def _dirty(self):
+        self.result = None
+        self.save_button.setEnabled(False)
+        self.export_button.setEnabled(False)
+        if self.figure.axes:
+            self.figure.clear()
+            self.nav.update()
+            self.canvas.draw_idle()
+        self.summary.clear()
+        self.status.setText("Select Compare to apply changes." if self.inputs else "")
+
+    def _folder(self):
+        folder = qw.QFileDialog.getExistingDirectory(self, "Open a MiniSEED recording folder")
+        if folder:
+            path = Path(folder)
+            self._work("Reading MiniSEED headers and fingerprints…", lambda: scan_folder(path),
+                       lambda data: self._loaded(path, data))
+
+    def _open(self, kind):
+        title, pattern = {
+            "xml": ("Open StationXML", "StationXML (*.xml *.stationxml)"),
+            "csv": ("Open observations with utc, series, value, unit, method", "Observations (*.csv)"),
+            "json": ("Restore comparison for these inputs", "Continuous comparison (*.json)"),
+            "grid": ("Open dB matrix with Unix second columns and Hz rows", "Tab-separated grid (*.txt *.tsv)"),
+        }[kind]
+        selected, _ = qw.QFileDialog.getOpenFileName(self, title, "", pattern + ";;All files (*)")
+        if not selected:
+            return
+        path = Path(selected)
+        snapshot = self.inputs
+        if kind == "grid":
+            self._work("Reading published grid…", lambda: read_grid(path), lambda data: self._loaded(path, data))
+        elif kind == "json":
+            self._work("Checking comparison sources…", lambda: restore(path, snapshot), self._restore)
+        else:
+            reader = read_metadata if kind == "xml" else read_tracks
+            self._work(f"Reading {path.name}…", lambda: reader(path), lambda data: self._attach(kind, path, data))
+
+    def _issues(self):
+        dialog = qw.QMessageBox(self)
+        dialog.setWindowTitle("MiniSEED scan")
+        dialog.setText("Some files could not be indexed. Check details before interpreting coverage.")
+        dialog.setDetailedText("\n".join(self.inputs.source.errors))
+        dialog.exec_()
+
+    def _loaded(self, path, data):
+        self._dirty()
+        self.inputs = Inputs(data)
+        self.title = path.name or str(path)
+        self.source.setToolTip(str(path))
+        self.series.clear()
+        self.series.addItem("None", "")
+        self.series.setEnabled(False)
+        self.restore_button.setEnabled(True)
+        raw = isinstance(data, Index)
+        self.xml_button.setEnabled(raw)
+        self.csv_button.setEnabled(True)
+        self.table.setVisible(raw)
+        self.form.setEnabled(True)
+        for widget in (self.low, self.high, self.band):
+            widget.setVisible(raw)
+        self.issues.setVisible(raw and bool(data.errors))
+        if raw:
+            self.issues.setText(f"Scan issues ({len(data.errors)})")
+            self.title += f"   ·   {len(data.hashes)} files"
+            self._table()
+            if not data.runs:
+                self.form.setEnabled(False)
+                self.status.setText("No readable MiniSEED records in this folder.")
+                self.figure.clear()
+                self.canvas.draw_idle()
+                return
+            self.table.selectRow(0)
+        else:
+            self.channel, self.rate = "", 0
+            self.form.setTitle("Published grid  ·  displayed as supplied")
+            seconds = max(2, min(3600, (data.stop_ns - data.start_ns) // (2 * NS)))
+            self.duration.setValue(seconds)
+            self.a.setText(utc(data.start_ns))
+            self.b.setText(utc(data.stop_ns - seconds * NS))
+            self.source.setText(f"{self.title}   ·   {utc(data.start_ns)} to {utc(data.stop_ns-data.step*NS)}"
+                                f"   ·   {data.step} s spacing")
+        self.run()
+
+    def _table(self):
+        self.rows = days(self.inputs)
+        self.source.setText(self.title + "   ·   UTC calendar days, including overlapping time in recorded seconds")
+        with qc.QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            self.table.setRowCount(len(self.rows))
+            for i, day in enumerate(self.rows):
+                values = [day.channel, utc(day.midnight)[:10] if day.midnight is not None else "—",
+                          ", ".join(f"{r:g}" for r in day.rates) or "—",
+                          *(f"{n/NS:.12g}" if day.midnight is not None else "—"
+                            for n in (day.recorded, day.gap, day.overlap)), day.status]
+                for column, value in enumerate(values):
+                    item = qw.QTableWidgetItem(value)
+                    item.setToolTip("\n".join(day.paths) or day.status)
+                    if column in (2, 3, 4, 5):
+                        item.setTextAlignment(qc.Qt.AlignRight | qc.Qt.AlignVCenter)
+                    self.table.setItem(i, column, item)
+
+    def _row(self, row, *_):
+        if row < 0:
+            return
+        self._dirty()
+        day = self.rows[row]
+        self.form.setEnabled(day.first is not None)
+        if day.first is None:
+            self.status.setText("No local samples for this row. Select a recorded day.")
+            return
+        self.channel, self.rate = day.channel, day.rates[0]
+        self.form.setTitle(f"{day.channel}   ·   {self.rate:g} Hz   ·   equal windows")
+        self.duration.setValue(max(2, min(60, day.recorded // (2*NS), int(2e6 / self.rate))))
+        self.a.setText(utc(day.first))
+        self.b.setText(utc(day.first + self.duration.value() * NS))
+        self.low.setValue(min(2, self.rate / 4))
+        self.high.setValue(min(20, self.rate / 2))
+
+    def _attach(self, kind, path, data):
+        self._dirty()
+        if kind == "xml":
+            self.inputs = replace(self.inputs, metadata=data)
+            self.xml_button.setToolTip(str(path))
+            row = self.table.currentRow()
+            self._table()
+            with qc.QSignalBlocker(self.table):
+                self.table.selectRow(row)
+        else:
+            self.inputs = replace(self.inputs, tracks=data)
+            self.csv_button.setToolTip(str(path))
+            self.series.clear()
+            self.series.addItem("None", "")
+            for key in data.series:
+                self.series.addItem(key, key)
+            self.series.setEnabled(True)
+            self.series.setCurrentIndex(1)
+        if self.form.isEnabled():
+            self.run()
+        else:
+            self.status.setText("Select a recorded day to compare.")
+
+    def _restore(self, choice):
+        if isinstance(self.inputs.source, Index):
+            row = next((i for i, day in enumerate(self.rows)
+                        if day.channel == choice.channel and choice.rate in day.rates
+                        and day.midnight <= choice.a < day.midnight + 86400*NS), None)
+            if row is None:
+                row = next((i for i, day in enumerate(self.rows)
+                            if day.channel == choice.channel and choice.rate in day.rates), None)
+            if row is None:
+                raise ValueError("Channel or sample rate unavailable")
+            self.table.selectRow(row)
+            self._row(row)
+        self.a.setText(utc(choice.a))
+        self.b.setText(utc(choice.b))
+        self.duration.setValue(choice.seconds)
+        self.low.setValue(choice.low)
+        self.high.setValue(choice.high)
+        self.series.setCurrentIndex(self.series.findData(choice.series))
+        if self._choice() != choice:
+            raise ValueError("Comparison parameters unavailable")
+        self.run()
+
+    def _choice(self):
+        return Selection(self.channel, self.rate, utc_ns(self.a.text().strip()), utc_ns(self.b.text().strip()),
+                         self.duration.value(), self.low.value(), self.high.value(), self.series.currentData())
+
+    def run(self):
+        self._dirty()
+        try:
+            choice = self._choice()
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        snapshot = self.inputs
+        self._work("Comparing selected windows…", lambda: compare(snapshot, choice),
+                   lambda result: self._show(choice, result))
+
+    def _show(self, choice, result):
+        self.figure.clear()
+        self.nav.update()
+        draw(self.figure, result.pair, choice.seconds, choice.low, choice.high, choice.series)
+        self.canvas.draw_idle()
+        labels = []
+        for label, item in zip("AB", result.pair):
+            if item.samples is not None:
+                values = (f"RMS {item.rms:.5g}   Power {item.power:.5g}" if item.power is not None
+                          else "Measurements withheld")
+                labels.append(f"{label}   {values}   ({item.status})")
+            elif choice.series:
+                labels.append(f"{label}   {len(item.observations)} observations")
+        self.summary.setText("      |      ".join(labels))
+        if isinstance(self.inputs.source, Grid):
+            message = result.reason
+        else:
+            ratio = f"{result.ratio:.5g}" if result.ratio is not None else f"withheld · {result.reason}"
+            message = f"Band power B/A  {ratio}     |     Raw units²   ·   2 s Hann, 50% overlap   ·   0.5 Hz bins"
+        self.status.setText(message)
+        self.result = result
+        self.choice = choice
+        self.save_button.setEnabled(True)
+        self.export_button.setEnabled(True)
+
+    def _write(self, as_csv):
+        pattern = "Measurements (*.csv)" if as_csv else "Comparison (*.json)"
+        name = "measurements.csv" if as_csv else "comparison.json"
+        target, _ = qw.QFileDialog.getSaveFileName(self, "Save to a new file", name, pattern)
+        if target:
+            try:
+                if as_csv:
+                    export(Path(target), self.inputs, self.choice, self.result)
+                else:
+                    save(Path(target), self.inputs, self.choice)
+                self.status.setText(f"Saved {target}")
+            except FileExistsError:
+                self.status.setText("Choose a new filename to preserve the existing file.")
+            except OSError as error:
+                self.status.setText(str(error))
