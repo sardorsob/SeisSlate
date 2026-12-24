@@ -114,7 +114,7 @@ Use **File → Continuous Review…** to compare two equal-length windows on one
 
 **Open folder…** scans subfolders, reads MiniSEED 2 headers and fingerprints the files. It recognizes common MiniSEED extensions, extensionless files and daily SDS names ending in `.D.YYYY.DDD`. Review **Scan issues** before interpreting partial results. Hover over a recorded row to see its files.
 
-Each row covers a UTC calendar day. **Recorded** counts each covered second once. **Overlap** is the portion with multiple records. **Gap** includes time before the first and after the last recording on that day. It can include time outside the deployment. Adjacent files on the same sample grid can span midnight.
+Each row covers a UTC calendar day. **Recorded** counts each covered second once. **Overlap** is the portion with multiple records. **Gap** includes time before the first and after the last recording on that day. It can include time outside the deployment. Adjacent files on the same sample grid can span midnight. Select a recorded day and click **Intervals…** to see exact boundaries and files. Choose a gap, overlap or recording and click **Start A here** or **Start B here** to inspect it.
 
 Load **StationXML…** to check channel identity, sampling rate, date coverage and response information. **Inventory only** means the local folder has no records for that channel. The station might have recorded elsewhere. **Missing epochs** means the metadata cannot establish when the instrument response applied.
 
@@ -141,7 +141,22 @@ utc,series,value,unit,method,end_utc
 2021-07-28T12:01:03Z,Depth,,m,Pressure transducer,
 ```
 
-Omit `end_utc` for a file of points. An interval uses its recorded start and end. Keep one unit per series and one observation per series and start time. Choose a series, click **Compare** and open **Details…** to inspect the timestamps and methods. Missing values stay missing. The app aligns times as supplied without interpolating values or adjusting clock offsets.
+Omit `end_utc` for a file of points. An interval uses its recorded start and end. Keep one unit per series and one observation per series and start time. Choose a series, click **Compare** and open **Details…** to inspect the timestamps and methods. Double-click a row in **Details…** to mark its time or interval on the selected window’s plots. Missing values stay missing. The app aligns times as supplied without interpolating values or adjusting clock offsets.
+
+### Count detections during known detector uptime
+
+For an existing event catalogue, combine the detections and the run log in one observations CSV. Reserve the unit `detections` for this format. Begin the method with the exact channel ID, a space, then the detector name, version and station rule. Use consistent methods. The following rows are synthetic.
+
+```csv
+utc,series,value,unit,method,end_utc
+2021-07-28T00:00:00Z,Test,0,detections,XX.B12..Z test-v1 single,2021-07-28T00:01:00Z
+2021-07-28T00:00:15Z,Test,1,detections,XX.B12..Z test-v1 single,
+2021-07-28T00:00:30Z,Test,,detections,XX.B12..Z test-v1 single,2021-07-28T00:01:00Z
+```
+
+An interval with value `0` declares that the detector ran and its catalogue is complete for that time. A point with value `1` marks a detection. A blank interval excludes time such as a known wind mask or outage. A point may share its start time with an interval. Never infer detector uptime from the mere presence of waveforms.
+
+On a complete minute of samples, this example leaves one eligible detection in 30 live seconds. The rate scales that count to one hour. A detector that ran with no triggers can report zero. Missing run history, incompatible sample grids and zero usable time leave the rate blank. The calculation counts overlapping uptime only once and excludes missing or ambiguous samples. It describes the imported detector output. It cannot establish how many icequakes occurred. These checks used synthetic logs because the selected Hansbreen files lacked a verified catalogue and run history.
 
 ### Repeat the field checks
 
