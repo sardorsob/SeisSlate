@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import sysconfig
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
 
 if sys.platform != "win32" or sysconfig.get_platform() != "win-amd64":
@@ -18,6 +18,7 @@ datas = [(str(assets / "seisslate.png"), "seisslate/assets")]
 for filename in ("baseline.csv", "expected.json", "original.mseed", "calibration.mseed"):
     datas.append((str(synthetic / filename), "fixtures/synthetic"))
 datas += collect_data_files("pyrocko")
+datas += collect_data_files("tzdata")
 datas += collect_data_files(
     "obspy",
     includes=[
@@ -46,6 +47,7 @@ analysis = Analysis(
     datas=datas,
     binaries=binaries,
     hiddenimports=[
+        *collect_submodules("tzdata.zoneinfo"),
         "fluvial_seismology.scripts.processing.hammer_picker",
         # ObsPy resolves MiniSEED, bandpass, detrend and Hann taper through entry points.
         "obspy.io.mseed.core",
