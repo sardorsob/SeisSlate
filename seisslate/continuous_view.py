@@ -14,7 +14,7 @@ from .continuous_index import Index, scan_folder
 from .continuous_intervals import intervals
 from .continuous_metadata import read_metadata
 from .continuous_plot import draw
-from .continuous_review import DAY, Inputs, Selection, compare, days, export, restore, save
+from .continuous_review import DAY, Inputs, Selection, compare, days, export, restore_session, save
 from .sources import utc_ns
 
 
@@ -57,6 +57,8 @@ class ContinuousReview(qw.QMainWindow):
         self.resize(1170, 820)
         self.busy = False
         self.inputs = self.result = None
+        self.diagnostics = None
+        self._marks: dict[Selection, dict] = {}
         self.relay = _Relay()
         self.relay.done.connect(self._finish)
         self.body = qw.QWidget()
@@ -143,6 +145,10 @@ class ContinuousReview(qw.QMainWindow):
         self.canvas.setMinimumHeight(245)
         layout.addWidget(self.canvas, 1)
         self.nav = NavigationToolbar2QT(self.canvas, self, coordinates=False)
+        self.nav.addSeparator()
+        self.diagnostics_button = qw.QPushButton("Diagnostics…")
+        self.diagnostics_button.clicked.connect(self._diagnose)
+        self.nav.addWidget(self.diagnostics_button)
         layout.addWidget(self.nav)
         self.status = _label()
         layout.addWidget(self.status)
@@ -175,6 +181,12 @@ class ContinuousReview(qw.QMainWindow):
             self.status.setText(f"Could not complete the action. {error}")
 
     def _dirty(self):
+        if self.diagnostics is not None:
+            self._marks[self.choice] = self.diagnostics.mask.state()
+            self.diagnostics.deleteLater()
+            self.diagnostics = None
+        self.diagnostics_button.setEnabled(False)
+        self.diagnostics_button.setText("Diagnostics…")
         self.result = None
         self.markers = []
         self.details.setEnabled(False)
@@ -209,7 +221,7 @@ class ContinuousReview(qw.QMainWindow):
         if kind == "grid":
             self._work("Reading published grid…", lambda: read_grid(path), lambda data: self._loaded(path, data))
         elif kind == "json":
-            self._work("Checking comparison sources…", lambda: restore(path, snapshot), self._restore)
+            self._work("Checking comparison sources…", lambda: restore_session(path, snapshot), self._restore)
         else:
             reader = read_metadata if kind == "xml" else read_tracks
             self._work(f"Reading {path.name}…", lambda: reader(path), lambda data: self._attach(kind, path, data))
@@ -223,6 +235,7 @@ class ContinuousReview(qw.QMainWindow):
 
     def _loaded(self, path, data):
         self._dirty()
+        self._marks.clear()
         self.inputs = Inputs(data)
         self.csv_button.setToolTip("")
         self.xml_button.setToolTip("")
@@ -238,8 +251,8 @@ class ContinuousReview(qw.QMainWindow):
         self.table.setVisible(raw)
         self.intervals_button.setVisible(raw and bool(data.runs))
         self.form.setEnabled(True)
-        for widget in (self.low, self.high, self.band, self.rates):
-            widget.setVisible(raw)
+        self.rates.setVisible(raw)
+        self.band.setText("Band (Hz)" if raw else "Check Hz")
         self.issues.setVisible(raw and bool(data.errors))
         if raw:
             self.issues.setText(f"Scan issues ({len(data.errors)})")
@@ -254,6 +267,8 @@ class ContinuousReview(qw.QMainWindow):
             self.table.selectRow(0)
         else:
             self.channel, self.rate = "", 0
+            self.low.setValue(2 if data.frequency[-1] > 2 else 0)
+            self.high.setValue(min(20, float(data.frequency[-1])))
             self.form.setTitle("Published grid  ·  displayed as supplied")
             seconds = max(2, min(3600, (data.stop_ns - data.start_ns) // (2 * NS)))
             self.duration.setValue(seconds)
@@ -319,6 +334,9 @@ class ContinuousReview(qw.QMainWindow):
 
     def _attach(self, kind, path, data):
         self._dirty()
+        previous = self.inputs.metadata if kind == "xml" else self.inputs.tracks
+        if previous is None or previous.sha256 != data.sha256:
+            self._marks.clear()
         if kind == "xml":
             self.inputs = replace(self.inputs, metadata=data)
             self.xml_button.setToolTip(str(path))
@@ -378,7 +396,8 @@ class ContinuousReview(qw.QMainWindow):
                 self.run()
         dialog.deleteLater()
 
-    def _restore(self, choice):
+    def _restore(self, saved):
+        choice, marks = saved
         if isinstance(self.inputs.source, Index):
             row = next((i for i, day in enumerate(self.rows)
                         if day.channel == choice.channel and choice.rate in day.rates
@@ -399,7 +418,8 @@ class ContinuousReview(qw.QMainWindow):
         self.series.setCurrentIndex(self.series.findData(choice.series))
         if self._choice() != choice:
             raise ValueError("Comparison parameters unavailable")
-        self.run()
+        self._dirty()
+        self._compare(choice, marks)
 
     def _choice(self):
         return Selection(self.channel, self.rate, utc_ns(self.a.text().strip()), utc_ns(self.b.text().strip()),
@@ -412,11 +432,24 @@ class ContinuousReview(qw.QMainWindow):
         except ValueError as error:
             self.status.setText(str(error))
             return
+        self._compare(choice, self._marks.get(choice, {}))
+
+    def _compare(self, choice, marks):
         snapshot = self.inputs
         self._work("Comparing selected windows…", lambda: compare(snapshot, choice),
-                   lambda result: self._show(choice, result))
+                   lambda result: self._show(choice, result, marks))
 
-    def _show(self, choice, result):
+    def _show(self, choice, result, marks):
+        if marks:
+            from .continuous_diagnostics import Diagnostics
+            dialog = Diagnostics(self, self.inputs, choice, result)
+            try:
+                dialog.mask.restore_state(marks)
+            except Exception:
+                dialog.deleteLater()
+                raise
+            self.diagnostics = dialog
+        self._marks[choice] = marks
         self.figure.clear()
         self.nav.update()
         draw(self.figure, result.pair, choice.seconds, choice.low, choice.high, choice.series)
@@ -445,9 +478,22 @@ class ContinuousReview(qw.QMainWindow):
         self.status.setText(message)
         self.result = result
         self.choice = choice
+        self.diagnostics_button.setEnabled(True)
+        self._mark_count(marks)
         self.details.setEnabled(bool(choice.series))
         self.save_button.setEnabled(True)
         self.export_button.setEnabled(True)
+
+    def _mark_count(self, marks):
+        count = len(marks.get("marks", ()))
+        self.diagnostics_button.setText(f"Diagnostics ({count} marked)…" if count else "Diagnostics…")
+
+    def _diagnose(self):
+        from .continuous_diagnostics import Diagnostics
+        if self.diagnostics is None:
+            self.diagnostics = Diagnostics(self, self.inputs, self.choice, self.result)
+        self.diagnostics.exec_()
+        self._mark_count(self.diagnostics.mask.state())
 
     def observation_table(self):
         table = qw.QTableWidget(0, 6)
@@ -506,7 +552,8 @@ class ContinuousReview(qw.QMainWindow):
                 if as_csv:
                     export(Path(target), self.inputs, self.choice, self.result)
                 else:
-                    save(Path(target), self.inputs, self.choice)
+                    marks = self.diagnostics.mask.state() if self.diagnostics is not None else None
+                    save(Path(target), self.inputs, self.choice, masks=marks)
                 self.status.setText(f"Saved {target}")
             except FileExistsError:
                 self.status.setText("Choose a new filename to preserve the existing file.")

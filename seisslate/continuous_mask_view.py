@@ -203,7 +203,7 @@ class MaskPanel(Panel):
 
         def show(rows):
             if action != "Preview":
-                if action == "Applied" and self._applied and marks != self._applied:
+                if action == "Applied" and self._applied and (marks, quiet) != (self._applied, self._quiet):
                     self._history.append((self._applied, self._quiet))
                 self._applied, self._quiet = marks, quiet
                 self.reason.clear()

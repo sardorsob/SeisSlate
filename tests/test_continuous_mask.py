@@ -163,5 +163,8 @@ class MaskPanelTests(unittest.TestCase):
                              "[1970-01-01T00:00:09Z, 1970-01-01T00:00:10Z) derived burst")
             self.assertEqual(exports[1]["Unique s"], "")
             self.assertIn("0.5–1 Hz", exports[1]["summary"])
+        panel.undo.click()
+        wait()
+        self.assertEqual(panel.state(), saved)
         panel.close()
         app.processEvents()
