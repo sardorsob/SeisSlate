@@ -125,3 +125,22 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(a.power)
         np.testing.assert_equal(b.db[0], [-3, -4])
         self.assertEqual([len(item.observations) for item in (a,b)], [0,1])
+
+    def test_live_time_is_distinct_from_an_empty_catalogue(self):
+        from dataclasses import replace
+        path = self.root / "catalogue.csv"
+        path.write_text(
+            "utc,series,value,unit,method,end_utc\n"
+            "1999-12-31T23:59:58Z,Events,0,detections,XX.ORIG..EHZ sta-v1 single,2000-01-01T00:00:00Z\n"
+            "1999-12-31T23:59:58Z,Events,1,detections,XX.ORIG..EHZ sta-v1 single,\n"
+        )
+        inputs = replace(self.inputs, tracks=read_tracks(path))
+        choice = replace(self.settings, series="Events")
+        result = compare(inputs, choice)
+        self.assertEqual(result.pair[0].events.per_hour, 1800)
+        self.assertIsNone(result.pair[1].events.per_hour)
+        export(self.root / "events.csv", inputs, choice, result)
+        with (self.root / "events.csv").open() as f:
+            first, second = csv.DictReader(f)
+        self.assertEqual(float(first["live_seconds"]), 2)
+        self.assertEqual(second["detections_per_live_hour"], "")

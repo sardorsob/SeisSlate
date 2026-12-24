@@ -105,12 +105,15 @@ def read_tracks(path: Path) -> Tracks:
             end = utc_ns(end_text) if end_text else None
             if end is not None and end <= start:
                 raise ValueError("end_utc must follow utc")
-            if (name, start) in seen:
-                raise ValueError(f"Duplicate time for {name}")
-            seen.add((name, start))
             value = float(row["value"]) if row["value"].strip() else None
             if value is not None and not math.isfinite(value):
                 raise ValueError("Use a blank value for missing data")
+            # A detection can coincide with the start of its run or a mask.
+            kind = (end is None, value is None) if unit == "detections" else None
+            key = (name, start, kind)
+            if key in seen:
+                raise ValueError(f"Duplicate time for {name}")
+            seen.add(key)
             rows = series.setdefault(name, [])
             if rows and unit != rows[0].unit:
                 raise ValueError(f"Mixed units for {name}")

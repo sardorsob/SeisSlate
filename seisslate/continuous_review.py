@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .continuous import Grid, NS, Observation, Tracks, spectrum, utc
+from .continuous_events import Exposure, exposure
 from .continuous_index import Index, WindowConflict, coverage
 from .continuous_metadata import Inspection, Inventory
 from .session import _csv_text
@@ -109,6 +110,7 @@ class Window:
     power: float | None
     status: str
     epoch: tuple | None = None
+    events: Exposure | None = None
 
 
 @dataclass(frozen=True)
@@ -121,10 +123,13 @@ class Result:
 def _measure(inputs: Inputs, choice: Selection, start: int) -> Window:
     stop = start + choice.seconds * NS
     observations = []
+    catalogue = False
     if choice.series:
         if not inputs.tracks or choice.series not in inputs.tracks.series:
             raise ValueError("Choose a loaded observation series")
-        observations = [p for p in inputs.tracks.series[choice.series] if p.intersects(start, stop)]
+        rows = inputs.tracks.series[choice.series]
+        catalogue = rows[0].unit == "detections"
+        observations = [p for p in rows if p.intersects(start, stop)]
     src = inputs.source
     if isinstance(src, Grid):
         if start < src.start_ns or stop > src.stop_ns:
@@ -135,8 +140,9 @@ def _measure(inputs: Inputs, choice: Selection, start: int) -> Window:
         if left >= right:
             raise ValueError("No published timestamps in this window")
         times = np.arange(left, right) * src.step + (src.start_ns - start) / NS
+        events = exposure(observations, start, stop, "", None, 0) if catalogue else None
         return Window(start, None, 0, src.frequency, times, src.step, src.values[:, left:right],
-                      observations, None, None, "Published grid")
+                      observations, None, None, "Published grid", events=events)
     conflict = ""
     try:
         samples = src.window(choice.channel, start, stop, choice.rate)
@@ -161,8 +167,12 @@ def _measure(inputs: Inputs, choice: Selection, start: int) -> Window:
                           else "Nonfinite spectral measurement")
     with np.errstate(divide="ignore"):
         db = 10 * np.log10(spec.values)
+    events = None
+    if catalogue:
+        events = exposure(observations, start, stop, choice.channel,
+                          None if src.errors else samples, choice.rate)
     return Window(start, samples, choice.rate, spec.frequency, spec.centers, 1, db, observations,
-                  spec.rms, spec.power, " · ".join(status), info.epoch)
+                  spec.rms, spec.power, " · ".join(status), info.epoch, events)
 
 
 def compare(inputs: Inputs, choice: Selection) -> Result:
@@ -228,14 +238,18 @@ def export(path: Path, inputs: Inputs, choice: Selection, result: Result) -> Non
         writer.writerow(("window", "channel", "start_utc", "stop_utc", "rate_hz", "low_hz", "high_hz",
                          "raw_rms", "raw_band_power", "status", "ratio_b_a", "withheld_reason",
                          "series", "observations", "missing_values", "source_set_sha256", "method",
-                         "observation_unit", "observation_methods"))
+                         "observation_unit", "observation_methods", "detections", "eligible_detections",
+                         "live_seconds", "detections_per_live_hour", "exposure_status"))
         for label, item in zip("AB", result.pair):
             raw = item.samples is not None
             observations = item.observations
             unit = observations[0].unit if observations else ""
             methods = " | ".join(dict.fromkeys(p.method for p in observations))
+            e = item.events
+            rates = (e.count, e.eligible, e.seconds, e.per_hour, e.reason) if e else (None,) * 5
             writer.writerow((label, _csv_text(choice.channel), utc(item.start_ns), utc(item.start_ns + choice.seconds * NS),
                              item.rate if raw else None, choice.low if raw else None, choice.high if raw else None,
                              item.rms, item.power, item.status, result.ratio, result.reason,
                              _csv_text(choice.series), len(observations), sum(p.value is None for p in observations),
-                             stamp, METHOD if raw else "Published dB matrix", _csv_text(unit), _csv_text(methods)))
+                             stamp, METHOD if raw else "Published dB matrix", _csv_text(unit), _csv_text(methods),
+                             *rates))
