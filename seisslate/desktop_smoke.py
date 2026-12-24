@@ -171,6 +171,26 @@ def _exercise_hammer(wb, report, workspace, selections):
     rescanned = suggestions()
     _require((rescanned.scan.start_ns, rescanned.scan.stop_ns) == window and wb.history.current == applied
              and wb.history.draft is None, "Rescan did not preserve the last window and applied review.")
+
+    report["stage"] = "compare-hammer-picks"
+    rescanned.compare_button.click()
+    QApplication.processEvents()
+    comparison = rescanned.comparison_dialog
+    _require(comparison is not None and comparison.isVisible(), "Compare picks did not open after the rescan.")
+    matches = [tuple(comparison.table.item(row, column).text() for column in (0, 1, 3, 4))
+               for row in range(comparison.table.rowCount())]
+    _require(len(matches) == 2 and set(matches) == {
+        ("Matched mark", role.capitalize(), blow.blow_id, "0 ms · current sample") for role in refs
+    }, f"The current marks did not match both default picks exactly: {matches!r}")
+    first, last = comparison.axes
+    _require(comparison.canvas.isVisible() and first.get_shared_x_axes().joined(first, last)
+             and all(axis.lines and len(axis.lines[0].get_xdata()) > 2 for axis in (first, last)),
+             "Compare picks did not plot both raw waveforms on a shared time axis.")
+    _require(wb.history.current is applied and wb.history.draft is None,
+             "Opening Compare picks changed the applied review or staged a draft.")
+    comparison.close()
+    _require(rescanned.comparison_dialog is None and wb.history.current is applied and wb.history.draft is None,
+             "Closing Compare picks did not preserve the applied review without a draft.")
     rescanned.close()
 
     report["stage"] = "reopen-hammer-review"
