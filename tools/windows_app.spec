@@ -54,8 +54,12 @@ analysis = Analysis(
         "scipy.signal",
         "scipy.signal.windows",
     ],
-    # ObsPy loads RELEASE-VERSION and colormap data relative to these source files.
-    module_collection_mode={"obspy.core.util.version": "py", "obspy.imaging.cm": "py"},
+    # ObsPy locates RELEASE-VERSION, colormaps and StationXML schemas via inspect.getfile().
+    module_collection_mode={
+        "obspy.core.util.version": "py",
+        "obspy.imaging.cm": "py",
+        "obspy.io.stationxml.core": "py",
+    },
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(
