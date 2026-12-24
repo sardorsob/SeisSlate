@@ -1,4 +1,10 @@
-# Pilot validation
+# SeisSlate pilot validation for MiniSEED waveforms and arrival picks
+
+After you [install SeisSlate](../README.md#install-the-desktop-pilot), use this guide to check how edits affect picks, arrival time differences and fitted lines.
+
+- **Two receivers** — [Analyze MiniSEED recordings](#analyze-your-own-miniseed), [review hammer detections](#review-suggested-hammer-picks) or [check the evidence for a pick](#raw-pick-evidence).
+- **Existing picks** — [Import Pyrocko Snuffler markers](#import-existing-marker-text) or [load paired arrivals from CSV](#import-paired-picks-from-a-csv).
+- **One channel** — [Compare event and background RMS](#single-channel-rms-review) and [check the calculation independently](#independent-rms-reference).
 
 Use the synthetic recordings first. Their [manifest](../fixtures/synthetic/expected.json) specifies the arrivals, source hashes and reference fits. Record the SeisSlate commit, Python and dependency versions, operating system, run date, sample count, and the outcome of each check.
 

@@ -1,14 +1,16 @@
-# SeisSlate
+# SeisSlate — MiniSEED waveform viewer and seismic arrival picker
 
 ![SeisSlate’s masked-interval icon beside two synthetic seismic traces, with the same hammer blow marked on each.](docs/assets/seisslate-header.png)
 
-SeisSlate is a desktop app for reviewing seismic recordings in MiniSEED 2. It puts waveforms, picks, and calculated results side by side. Move an arrival pick, mask a noisy interval, or change which observations contribute to a fit. SeisSlate preserves the original recordings and saves your applied decisions so a colleague can reopen the review.
+SeisSlate is a desktop app for Windows and macOS. Open two MiniSEED 2 recordings and pick the arrival of the same hammer strike on each receiver’s waveform. Move a pick or mask a noisy interval to see how it affects the arrival time difference and the fitted line. Export picks to CSV or save a review that a colleague can reopen with the original recordings. The recordings stay unchanged.
 
-[Install and launch](#install-the-desktop-pilot) · [Try the example](#try-the-synthetic-example) · [Choose a workflow](#choose-a-review-workflow) · [Save and share](#save-and-share-a-review)
+[Install SeisSlate](#install-the-desktop-pilot) · [Try the synthetic example](#try-the-synthetic-example) · [Open MiniSEED](#open-miniseed-waveforms) · [Detect hammer strikes](#detect-hammer-strikes-and-compare-picks) · [Import Snuffler or CSV picks](#import-pyrocko-snuffler-markers-or-csv-picks) · [Save and share](#save-and-share-a-review)
 
 ## Install the desktop pilot
 
-Install Git and Python 3.13, then open PowerShell on Windows or Terminal on macOS. Get the project with the commands below. If you already have a copy, open its folder and skip the clone.
+**Windows portable app.** If you have the **SeisSlate-Windows-x64** ZIP from a [successful Windows build](https://github.com/sardorsob/SeisSlate/actions/workflows/windows-build.yml), extract the entire archive and double-click `SeisSlate.exe`. Keep the `_internal` folder beside it. This unsigned build includes Python and the hammer detector. [Build and check the Windows app](docs/pilot-validation.md#build-a-portable-windows-app)
+
+**Install from source.** Install Git and Python 3.13, then open PowerShell on Windows or Terminal on macOS. If you already have a copy, open its folder and skip the clone.
 
 ```sh
 git clone https://github.com/sardorsob/SeisSlate.git
@@ -16,8 +18,6 @@ cd SeisSlate
 ```
 
 ### Windows
-
-If you downloaded **SeisSlate-Windows-x64** from a successful Windows desktop build, extract the entire ZIP and double-click `SeisSlate.exe`. Keep the `_internal` folder beside it. This unsigned portable build includes the hammer detector. [Build and check the Windows app](docs/pilot-validation.md#build-a-portable-windows-app)
 
 Use the x64 build of Python 3.13. Run these commands from the SeisSlate folder. The install command adds the app and its desktop dependencies to a local virtual environment.
 
@@ -41,7 +41,7 @@ python3.13 -m venv .venv
 
 For Finder launch, build the local macOS app from the checkout. [Build SeisSlate.app](docs/pilot-validation.md#build-a-local-macos-app)
 
-Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native Windows workstation and field validation are pending. [Pilot validation](docs/pilot-validation.md)
+Automated checks passed on Apple Silicon macOS with offscreen Qt and on a [Windows Server 2025 runner](https://github.com/sardorsob/SeisSlate/actions/runs/51485984696). Manual [Windows workstation checks](docs/pilot-validation.md#windows-workstation) and field validation are pending.
 
 ### Optional hammer detector
 
@@ -71,16 +71,46 @@ The example also includes a missing arrival at a recording gap. Use the full wal
 
 ## Choose a review workflow
 
-Choose **Open pair…** to load two receiver recordings, then **Analyze…**. MiniSEED supplies the waveforms. The synthetic example also includes picks and distances, which is why it can show a fit immediately.
+### Open MiniSEED waveforms
 
-- **Starting with waveforms only?** With the [optional detector](#optional-hammer-detector) installed, zoom to a shared interval and choose **Analyze… → Suggest picks…**. Select **Compare picks…** in **Hammer suggestions** to see both waveforms. Use **Weak candidates** to inspect quieter arrivals supported by the other receiver. Check up to one onset per receiver, preview a new excluded blow, and click **Apply**. [Review suggested picks](docs/pilot-validation.md#review-suggested-hammer-picks)
-- **Already have picks?** For one Snuffler file containing both receivers, choose **Import combined markers…**. For one file per receiver, choose **Import marker text…**. If the shared interval still has unequal counts, [review the links](docs/pilot-validation.md#import-existing-marker-text) and keep unmatched arrivals. Use **Import picks CSV…** for a paired spreadsheet or **Add blow…** for manual entry. Apply the import, then run **Suggest picks… → Compare picks…**. Start with **Missed marks** or **Matches over 30 ms** to find disagreements.
-- Check the preview and click **Apply** to populate the table. **Analyze… → Review next issue** takes you to the first incomplete blow requested for the fit. Apply each edit you want to keep. Manually added blows start outside the fit. Use **Toggle fit inclusion** when you’re ready to include one.
-- Choose **Analyze… → Show paired review** to see the table and plot. A fitted line needs at least two included, confirmed pairs with resolved samples, distances and distinct arrival time differences. [Walk through a paired review](docs/pilot-validation.md#analyze-your-own-miniseed)
+Choose **Open pair…** and select two recordings with distinct trace IDs. Check that segments within each selected track do not overlap. Choose **Analyze…** to see what the review needs. To pick arrivals manually, choose **Add blow…** and mark the same strike on both receivers. Apply each edit you want to keep.
+
+For a single recording, choose **Open single channel…** to [compare event and background amplitudes](docs/pilot-validation.md#single-channel-rms-review).
+
+### Detect hammer strikes and compare picks
+
+If you have saved picks, [import them first](#import-pyrocko-snuffler-markers-or-csv-picks). The [optional hammer detector](#optional-hammer-detector) needs two aligned 1,000 Hz recordings. Zoom to a shared interval of continuous, unmasked samples longer than one second and no longer than one hour.
+
+1. Choose **Analyze… → Suggest picks…**, then **Compare picks…** in **Hammer suggestions** to see both waveforms.
+2. Use **Weak candidates** to inspect quieter arrivals with a nearby detection on the other receiver. With imported picks, use **Missed marks** or **Matches over 30 ms** to find disagreements.
+3. Check up to one onset per receiver. Preview a new blow or an update to the selected blow, then choose **Apply**. New blows start outside the fit. [Review suggested hammer picks](docs/pilot-validation.md#review-suggested-hammer-picks)
+
+### Import Pyrocko Snuffler markers or CSV picks
+
+Start with a fresh paired review and choose **Analyze…**. Select the import that matches your files.
+
+| What you have | What to choose |
+| --- | --- |
+| One Snuffler file for both receivers | **Import combined markers…** uses the trace IDs to separate the picks. |
+| One file per receiver | **Import marker text…** accepts Snuffler point markers or timestamps. Select Original first, then Calibration. |
+| A spreadsheet of paired arrivals | Use **File → Save picks template…** to get the [required CSV columns](docs/pilot-validation.md#import-paired-picks-from-a-csv), then choose **Import picks CSV…**. |
+
+For marker files, [check which picks belong to the same strike](docs/pilot-validation.md#import-existing-marker-text) and save the generated CSV separately. If the pick counts differ, leave uncertain matches unlinked. Check the preview and choose **Apply** to populate the table.
+
+### Why is the fit plot empty?
+
+The [synthetic example](#try-the-synthetic-example) includes picks and distances. Your MiniSEED files supply waveforms and sample times. To see the table and plot, choose **Analyze… → Show paired review**.
+
+A fitted line needs at least two included, confirmed pairs with picks on recorded samples, distances to both receivers and distinct arrival time differences (Original minus Calibration).
+
+- Use **Analyze… → Review next issue** to find incomplete observations requested for the fit.
+- Verify the strike with **Pair status…** and enter both source-to-receiver distances in metres under **Distances…**. Apply each change.
+- Use **Toggle fit inclusion** to include a reviewed blow. Check strike pairing, receiver timing and geometry before interpreting the slope as a field velocity. [Walk through a paired review](docs/pilot-validation.md#analyze-your-own-miniseed)
+
+### Other review tasks
 
 | To do this | Where to start |
 | --- | --- |
-| **Review arrivals across two receivers** | Choose **Open pair…** and select two MiniSEED recordings with distinct trace IDs and no overlapping segments within either selected track. Use **Add blow…** to start a new observation, then pick the arrival on each receiver for the same strike. Move picks, mask samples, and change fit inclusion as separate edits. The app recomputes signed arrival differences and can fit distance differences against them when the required geometry is available. Interpreting the slope as a field velocity requires evidence for strike pairing, receiver timing, and geometry. [Paired review walkthrough](docs/pilot-validation.md#synthetic-review) |
 | **Work through a hammer log** | In **Hammer groups**, choose **Import group CSV…** to load approximate UTC windows. Select a group to zoom to its interval and inspect receiver coverage and channel IDs. Use **Next unresolved** to work through outstanding groups. Create individual blow observations after inspecting a window. [Example CSV](fixtures/hammer-groups.csv) · [Group review guide](docs/pilot-validation.md#hammer-group-review) |
 | **Document the evidence for a pick** | Select a blow and receiver, then choose **Review now**. Inspect the original samples, record the earliest and latest plausible onset, and save an accepted or unresolved decision with a reason. [Raw pick evidence guide](docs/pilot-validation.md#raw-pick-evidence) |
 | **Compare an event to its background** | Choose **Open single channel…** and select two complete, equal-length windows on one channel. SeisSlate subtracts the mean within each window and computes the root mean square (RMS) of the demeaned samples. It reports event RMS divided by background RMS. A gap, a mask inside either window, or zero background RMS can make the ratio unavailable. [Single-channel review guide](docs/pilot-validation.md#single-channel-rms-review) |
@@ -115,4 +145,4 @@ See the validation guide for native workstation checks and numerical reference c
 
 ## Related work
 
-The workbench uses Pyrocko Snuffler for waveform navigation and draws on picking workflows in PyRefra and Refrapy. [Snuffler](https://pyrocko.org/docs/current/apps/snuffler/manual.html) · [PyRefra](https://github.com/HZeyen/PyRefra) · [Refrapy](https://github.com/viictorjs/Refrapy)
+SeisSlate reads MiniSEED with [ObsPy](https://docs.obspy.org/) and uses Pyrocko Snuffler for waveform navigation. Its picking controls draw on workflows in PyRefra and Refrapy. [Snuffler](https://pyrocko.org/docs/current/apps/snuffler/manual.html) · [PyRefra](https://github.com/HZeyen/PyRefra) · [Refrapy](https://github.com/viictorjs/Refrapy)
