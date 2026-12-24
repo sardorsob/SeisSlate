@@ -87,3 +87,12 @@ class ContinuousPlotTests(unittest.TestCase):
         self.assertEqual(track.get_ylim(), missing.get_ylim())
         self.assertTrue(any(np.allclose(line.get_xdata(), [35, 35]) and len(line.get_xdata()) == 2
                             for line in track.lines))
+
+    def test_dense_points_are_batched_without_connecting_or_resampling(self):
+        a, b = example(), example()
+        a.observations = [Observation(i * 1_000_000, None, 0.1, "m", "sensor") for i in range(500)]
+        self.draw(self.fig, (a, b), 60, 5, 50, "Stage")
+        series = self.fig.axes[4].lines
+        self.assertEqual(len(series), 1)
+        self.assertEqual(series[0].get_linestyle(), "None")
+        np.testing.assert_allclose(series[0].get_xdata(), np.arange(500) / 1000)

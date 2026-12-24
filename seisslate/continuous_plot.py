@@ -47,10 +47,11 @@ def _observations(ax: Axes, window: Window, series: str) -> None:
     methods = ", ".join(dict.fromkeys(row.method for row in rows))
     missing = sum(row.value is None for row in rows)
     suffix = f"   × {missing} missing" if missing else ""
-    label = shorten(f"{series} ({rows[0].unit}) · {methods}", width=39, placeholder="…")
+    label = shorten(f"{series} · {methods}", width=48, placeholder="…")
     ax.set_title(label + suffix, loc="left", fontsize=9, parse_math=False)
     ax.yaxis.set_major_locator(MaxNLocator(3))
     ax.grid(axis="y", color="#e2e7eb")
+    points, intervals = [], []
     for row in rows:
         first = (row.start_ns - window.start_ns) / NS
         last = (row.end_ns - window.start_ns) / NS if row.end_ns is not None else first
@@ -60,9 +61,13 @@ def _observations(ax: Axes, window: Window, series: str) -> None:
             else:
                 ax.axvspan(first, last, facecolor="#f7e9e4", hatch="//", edgecolor="#9e3a1c")
         elif row.end_ns is None:
-            ax.plot(first, row.value, marker="o", ms=4, color="#166477")
+            points.append((first, row.value))
         else:
-            ax.hlines(row.value, first, last, color="#166477", linewidth=3)
+            intervals.append((row.value, first, last))
+    if points:
+        ax.plot(*zip(*points), ls="none", marker="o", ms=4, color="#166477")
+    if intervals:
+        ax.hlines(*zip(*intervals), color="#166477", linewidth=3)
     ax.margins(y=0.2)
 
 
