@@ -44,11 +44,14 @@ class ReviewTests(unittest.TestCase):
     def test_rate_change_and_grid_conflict_leave_the_other_window_usable(self):
         wave = [0, 4, 0, -4] * 50
         write_source(self.file, [(-2*NS, 100, wave), (0, 50, wave), (5*NS + 1000, 100, wave)])
-        inputs = Inputs(scan_folder(self.root))
+        log = self.root / "live.csv"
+        log.write_text("utc,series,value,unit,method,end_utc\n"
+                       "1999-12-31T23:59:58Z,Events,0,detections,XX.ORIG..EHZ test-v1 single,2000-01-01T00:00:10Z\n")
+        inputs = Inputs(scan_folder(self.root), tracks=read_tracks(log))
         for start, message in [(EPOCH, "rate"), (EPOCH + 5*NS, "grid")]:
             for key in ("a", "b"):
                 with self.subTest(start=start, key=key):
-                    settings = replace(self.settings, a=EPOCH-2*NS, b=EPOCH-2*NS)
+                    settings = replace(self.settings, a=EPOCH-2*NS, b=EPOCH-2*NS, series="Events")
                     result = compare(inputs, replace(settings, **{key: start}))
                     blank, good = result.pair if key == "a" else result.pair[::-1]
                     self.assertIn(message, blank.status)
@@ -58,6 +61,10 @@ class ReviewTests(unittest.TestCase):
                     self.assertIsNone(blank.rms)
                     self.assertIsNone(result.ratio)
                     self.assertAlmostEqual(good.power, 8)
+                    self.assertIsNone(blank.events.seconds)
+                    self.assertIsNone(blank.events.eligible)
+                    self.assertEqual(good.events.seconds, 2)
+                    self.assertEqual(good.events.per_hour, 0)
         write_source(self.file, [(0, 100, wave)])
         with self.assertRaisesRegex(ValueError, "changed"):
             compare(inputs, self.settings)

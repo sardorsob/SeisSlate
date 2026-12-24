@@ -170,7 +170,7 @@ def _measure(inputs: Inputs, choice: Selection, start: int) -> Window:
     events = None
     if catalogue:
         events = exposure(observations, start, stop, choice.channel,
-                          None if src.errors else samples, choice.rate)
+                          None if conflict or src.errors else samples, choice.rate)
     return Window(start, samples, choice.rate, spec.frequency, spec.centers, 1, db, observations,
                   spec.rms, spec.power, " · ".join(status), info.epoch, events)
 
@@ -238,7 +238,7 @@ def export(path: Path, inputs: Inputs, choice: Selection, result: Result) -> Non
         writer.writerow(("window", "channel", "start_utc", "stop_utc", "rate_hz", "low_hz", "high_hz",
                          "raw_rms", "raw_band_power", "status", "ratio_b_a", "withheld_reason",
                          "series", "observations", "missing_values", "source_set_sha256", "method",
-                         "observation_unit", "observation_methods", "detections", "eligible_detections",
+                         "observation_unit", "observation_methods", "listed_detections", "eligible_detections",
                          "live_seconds", "detections_per_live_hour", "exposure_status"))
         for label, item in zip("AB", result.pair):
             raw = item.samples is not None

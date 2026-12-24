@@ -38,7 +38,7 @@ def exposure(rows: list[Observation], start_ns: int, stop_ns: int, channel: str,
     if not channel or identity != channel or not rule.strip():
         return withheld("Expected matching channel and detector rule")
     if samples is None or not samples.size:
-        return withheld("No waveform samples")
+        return withheld("No verified waveform support")
     if not math.isfinite(rate) or rate <= 0 or not (NS / rate).is_integer():
         return withheld("Invalid sample rate")
     period = round(NS / rate)
