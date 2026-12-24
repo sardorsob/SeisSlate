@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SeisSlate user guide | MiniSEED waveform viewer and seismic arrival picker</title>
+  <meta name="description" content="Open MiniSEED recordings in SeisSlate, pick seismic arrivals, compare hammer strikes across two receivers and export reviewed picks to CSV. Includes a worked example.">
+  <link rel="canonical" href="https://sardorsob.github.io/SeisSlate/">
+  <link rel="icon" type="image/png" href="assets/seisslate.png">
+  <link rel="stylesheet" href="assets/guide.css">
+  <meta property="og:title" content="SeisSlate user guide">
+  <meta property="og:description" content="Follow a hammer strike across two seismic recordings and see how a one-sample edit changes the measured delay.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sardorsob.github.io/SeisSlate/">
+  <meta property="og:image" content="https://sardorsob.github.io/SeisSlate/assets/workbench.png">
+  <meta property="og:image:alt" content="SeisSlate displaying two synthetic seismic traces, arrival picks and the fitted line.">
+</head>
+<body id="top">
+  <a class="skip" href="#guide">Skip to the guide</a>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="#top"><img src="assets/seisslate.png" width="36" height="36" alt="">SeisSlate</a>
+      <span class="edition">User guide</span>
+      <nav aria-label="Quick links">
+        <a href="#install">Install</a>
+        <a href="https://github.com/sardorsob/SeisSlate">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+  <div class="wrap layout">
+    <nav class="contents" aria-label="Guide contents">
+      <strong>Contents</strong>
+      <ol>
+        <li><a href="#overview">The workbench</a></li>
+        <li><a href="#install">Install SeisSlate</a></li>
+        <li><a href="#example">Move a pick</a></li>
+        <li><a href="#masks">Mask an interval</a></li>
+        <li><a href="#recordings">Open MiniSEED</a></li>
+        <li><a href="#hammer">Compare picks</a></li>
+        <li><a href="#save">Save and export</a></li>
+      </ol>
+    </nav>
+    <main id="guide">
+      <section id="overview">
+        <h1>Pick seismic arrivals in MiniSEED</h1>
+        <p class="lead">Mark the same hammer strike on two recordings. Move one pick by a single sample and watch the measured delay change.</p>
+        <figure>
+          <a href="assets/workbench.png"><img src="assets/workbench.png" width="1320" height="975" alt="SeisSlate workbench with both receiver traces, blow B01 selected in the table and a plot of distance difference against arrival lag."></a>
+          <figcaption><strong>Paired review.</strong> The lower trace shows the first arrival 40 ms before the upper trace. The circled point represents the same strike on the fit plot. <a href="assets/workbench.png">View full size</a></figcaption>
+        </figure>
+        <p>SeisSlate is a desktop app for Windows and macOS. It reads MiniSEED 2 files with ObsPy and uses Pyrocko Snuffler for waveform navigation. A <em>pick</em> marks the sample where you think the signal arrived. You can revise that choice without changing the recording.</p>
+        <p>Start with the <a href="#example">synthetic example</a> to check your setup, or <a href="#recordings">open your own recordings</a>. The screenshots show the Qt app running on macOS with synthetic recordings. Manual Windows workstation checks and field validation are pending.</p>
+      </section>
+
+      <section id="install">
+        <h2>Install SeisSlate</h2>
+        <h3>Windows portable app</h3>
+        <p>Open a successful <a href="https://github.com/sardorsob/SeisSlate/actions/workflows/windows-build.yml">Windows desktop build</a> and look under <strong>Artifacts</strong> for <strong>SeisSlate-Windows-x64</strong>. Sign in to GitHub to download it. If the artifact has expired, follow the source instructions below.</p>
+        <p>Extract the entire ZIP, then double-click <code>SeisSlate.exe</code>. Keep the <code>_internal</code> folder beside it. The portable app is unsigned and includes Python and the hammer detector.</p>
+        <h3>Windows or macOS from source</h3>
+        <p>Install Git and Python 3.13. On Windows, use x64 Python. In PowerShell or Terminal, run the following commands once.</p>
+        <pre><code>git clone https://github.com/sardorsob/SeisSlate.git
+cd SeisSlate</code></pre>
+        <p>Continue with the <a href="https://github.com/sardorsob/SeisSlate#windows">Windows PowerShell commands</a> or the <a href="https://github.com/sardorsob/SeisSlate#macos">macOS Terminal commands</a>. To run the detector from source, also install the <a href="https://github.com/sardorsob/SeisSlate#optional-hammer-detector">hammer picker</a>. You can complete the next two exercises without it.</p>
+      </section>
+
+      <section id="example">
+        <h2>Move an arrival pick by one sample</h2>
+        <p>Choose <strong>Synthetic example</strong> in the toolbar. Each row represents one hammer blow. Select <strong>B01</strong> and the <strong>Original</strong> receiver.</p>
+        <p>SeisSlate calculates the signed lag by subtracting the Calibration arrival time from the Original arrival time. Both traces in this example start together and have 1,000 samples per second. One sample spans one millisecond.</p>
+        <ol>
+          <li>Choose <strong>+1 sample</strong> to preview a later arrival. Use <strong>Cancel preview</strong> if you want to discard the edit.</li>
+          <li>Choose <strong>Apply</strong> to keep the shift. Check the B01 row against the times below, measured from the start of the recordings.</li>
+        </ol>
+        <div class="scroll" role="region" aria-label="B01 arrival times and lag" tabindex="0">
+          <table>
+            <thead><tr><th scope="col">B01</th><th scope="col">Original</th><th scope="col">Calibration</th><th scope="col">Lag</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">At first</th><td>360 ms</td><td>400 ms</td><td>−40 ms</td></tr>
+              <tr><th scope="row">After Apply</th><td>361 ms</td><td>400 ms</td><td>−39 ms</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The slope of the reviewed line changes from 500.00 to 507.68 m/s. The imported reference lines stay in place. These values describe the synthetic example. Try <strong>Undo</strong>, then <strong>Redo</strong> to leave the shift in place for the next step.</p>
+      </section>
+
+      <section id="masks">
+        <h2>Mask an interval or exclude a blow?</h2>
+        <p><strong>Mask an interval</strong> when you cannot use part of a recording. To try it, double-click the Original trace and drag across a short interval that covers the revised B01 pick. Enter a reason, choose <strong>Mask interval</strong> and then <strong>Apply</strong>.</p>
+        <div class="pair">
+          <figure>
+            <a href="assets/shifted.png"><img loading="lazy" src="assets/shifted.png" width="660" height="654" alt="B01 after the one-sample edit, with a signed lag of −39 ms."></a>
+            <figcaption><strong>Before masking.</strong> Both arrivals contribute to the lag.</figcaption>
+          </figure>
+          <figure>
+            <a href="assets/masked.png"><img loading="lazy" src="assets/masked.png" width="660" height="654" alt="B01 with Original masked and no measurable lag."></a>
+            <figcaption><strong>After masking.</strong> Calibration remains, but B01 drops out of the fit.</figcaption>
+          </figure>
+        </div>
+        <p>SeisSlate remembers that you wanted to include B01. Mark the masked span again, give a reason, choose <strong>Restore interval</strong> and apply the edit. The −39 ms lag returns.</p>
+        <p><strong>Exclude a blow</strong> when both picks are usable but you want to leave the pair out of the fit. Give a reason and use <strong>Toggle fit inclusion</strong>, then <strong>Apply</strong>. The lag stays visible.</p>
+        <aside class="note"><strong>Missing or zero?</strong> Compare B07 and B08 in the example. B07 has a recording gap at one arrival, so its lag is unavailable. Both B08 arrivals occur at the same time, so its lag is exactly zero.</aside>
+      </section>
+
+      <section id="recordings">
+        <h2>Open your own MiniSEED files</h2>
+        <p>Choose <strong>Open pair…</strong> and select two recordings with distinct trace IDs. Check that segments within each selected track do not overlap. Choose <strong>Analyze…</strong>.</p>
+        <h3>Where do the first picks come from?</h3>
+        <ul>
+          <li><strong>Waveforms only.</strong> Choose <strong>Add blow…</strong> and mark the arrival of the same strike on each receiver, or <a href="#hammer">review detector suggestions</a>.</li>
+          <li><strong>Pyrocko Snuffler markers.</strong> Choose <strong>Import combined markers…</strong> for one file containing both receivers. For separate files, choose <strong>Import marker text…</strong> and select Original first. <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#import-existing-marker-text">Check how the markers pair up</a>.</li>
+          <li><strong>Paired picks in a spreadsheet.</strong> Start a fresh review and choose <strong>File → Save picks template…</strong>. Fill in one row per strike and choose <strong>Import picks CSV…</strong>. <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#import-paired-picks-from-a-csv">Check the CSV fields</a>.</li>
+        </ul>
+        <p>Check the preview and choose <strong>Apply</strong>. Open <strong>Analyze… → Show paired review</strong> to see the table and plot.</p>
+        <h3>Why is the fit plot empty?</h3>
+        <p>The synthetic example includes picks and distances. MiniSEED supplies the samples and their timing. To draw a line, SeisSlate needs at least two included, confirmed pairs with picks on recorded samples, distances to both receivers and distinct signed lags.</p>
+        <p>Use <strong>Analyze… → Review next issue</strong> to find incomplete blows requested for the fit. Check <strong>Pair status…</strong>, enter the source-to-receiver <strong>Distances…</strong> in metres and verify fit inclusion. Apply each edit. Before interpreting a slope as a field velocity, check strike pairing, receiver clocks and geometry independently.</p>
+        <p>Working with one trace? Use <strong>Open single channel…</strong> to <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#single-channel-rms-review">compare event and background amplitudes</a>.</p>
+      </section>
+
+      <section id="hammer">
+        <h2>Compare hammer picks across receivers</h2>
+        <p>The optional detector suggests arrival times. If you already have picks, import and apply them first. Zoom to a shared interval longer than one second and no longer than one hour. Both recordings need aligned 1,000 Hz sample grids and continuous, unmasked, finite samples throughout that interval.</p>
+        <ol>
+          <li>Choose <strong>Analyze… → Suggest picks…</strong>. In <strong>Hammer suggestions</strong>, open <strong>Compare picks…</strong>.</li>
+          <li>Select a row to center both raw traces on the same instant. Check the time axis. Each trace has its own amplitude scale.</li>
+          <li>With reference picks, try <strong>Missed marks</strong> or <strong>Matches over 30 ms</strong>. Use <strong>Weak candidates</strong> to inspect quieter triggers near a detection on the other receiver.</li>
+        </ol>
+        <figure>
+          <a href="assets/compare.png"><img loading="lazy" src="assets/compare.png" width="1120" height="530" alt="Compare hammer picks dialog showing matched marks and two raw waveforms on a shared time axis."></a>
+          <figcaption><strong>Detector comparison.</strong> In this separate synthetic test, the arrivals are 7 ms apart. Each offset reads 0 ms because the second scan matched the first scan on that receiver. Repeating a scan cannot establish field accuracy. <a href="assets/compare.png">View full size</a></figcaption>
+        </figure>
+        <p>For an existing blow, select it in <strong>Paired review</strong> before checking onsets. Use <strong>Check onset in suggestions</strong> for up to one arrival per receiver. Preview the edit and choose <strong>Apply</strong>. A new blow starts outside the fit. Confirm that both picks belong to the same strike before including it.</p>
+        <p><a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#which-results-should-i-review">How to interpret each comparison filter</a></p>
+      </section>
+
+      <section id="save">
+        <h2>Save a review or export picks</h2>
+        <p><strong>To resume work</strong>, apply any changes you want to keep, then choose <strong>Save review…</strong>. Keep the JSON session and the original MiniSEED files together. Use <strong>Open review…</strong> to return to the picks, masks and edit history.</p>
+        <p><strong>To share a table</strong>, choose <strong>Export picks CSV…</strong>. The export includes arrival times, lags, distances, fit membership and fit results. To share the reasoning behind individual picks, also use <strong>File → Export evidence CSV…</strong>.</p>
+        <p><a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md#relocate-a-review">Verify a review on another computer</a></p>
+      </section>
+    </main>
+  </div>
+  <footer>
+    <div class="wrap">
+      <span>SeisSlate desktop pilot</span>
+      <a href="https://github.com/sardorsob/SeisSlate/blob/main/docs/pilot-validation.md">Validation and limitations</a>
+      <a href="#top">Back to top ↑</a>
+    </div>
+  </footer>
+</body>
+</html>

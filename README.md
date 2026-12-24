@@ -4,7 +4,11 @@
 
 SeisSlate is a desktop app for Windows and macOS. Open two MiniSEED 2 recordings and pick the arrival of the same hammer strike on each receiver’s waveform. Move a pick or mask a noisy interval to see how it affects the arrival time difference and the fitted line. Export picks to CSV or save a review that a colleague can reopen with the original recordings. The recordings stay unchanged.
 
-[Install SeisSlate](#install-the-desktop-pilot) · [Try the synthetic example](#try-the-synthetic-example) · [Open MiniSEED](#open-miniseed-waveforms) · [Detect hammer strikes](#detect-hammer-strikes-and-compare-picks) · [Import Snuffler or CSV picks](#import-pyrocko-snuffler-markers-or-csv-picks) · [Save and share](#save-and-share-a-review)
+[Illustrated user guide](https://sardorsob.github.io/SeisSlate/) · [Install SeisSlate](#install-the-desktop-pilot) · [Try the synthetic example](#try-the-synthetic-example) · [Open MiniSEED](#open-miniseed-waveforms) · [Detect hammer strikes](#detect-hammer-strikes-and-compare-picks) · [Import Snuffler or CSV picks](#import-pyrocko-snuffler-markers-or-csv-picks) · [Save and share](#save-and-share-a-review)
+
+![SeisSlate showing two synthetic waveforms, the selected B01 arrival pair and the fitted line.](docs/assets/workbench.png)
+
+**Paired review.** The blue marks show where the same strike reaches each receiver. In the [synthetic example](https://sardorsob.github.io/SeisSlate/#example), Original arrives 40 ms before Calibration. The selected row and the circled point on the plot represent that pair.
 
 ## Install the desktop pilot
 
@@ -84,6 +88,10 @@ If you have saved picks, [import them first](#import-pyrocko-snuffler-markers-or
 1. Choose **Analyze… → Suggest picks…**, then **Compare picks…** in **Hammer suggestions** to see both waveforms.
 2. Use **Weak candidates** to inspect quieter arrivals with a nearby detection on the other receiver. With imported picks, use **Missed marks** or **Matches over 30 ms** to find disagreements.
 3. Check up to one onset per receiver. Preview a new blow or an update to the selected blow, then choose **Apply**. New blows start outside the fit. [Review suggested hammer picks](docs/pilot-validation.md#review-suggested-hammer-picks)
+
+![Compare hammer picks with the reference times and detector onsets overlaid on two raw traces.](docs/assets/compare.png)
+
+**Compare picks.** In this separate synthetic test, the two arrivals are 7 ms apart. Both offsets read 0 ms because the second scan found each arrival at its previous pick. [Read the comparison display](https://sardorsob.github.io/SeisSlate/#hammer)
 
 ### Import Pyrocko Snuffler markers or CSV picks
 
