@@ -286,6 +286,35 @@ def _exercise_continuous(wb, report, workspace, selections):
                  and axes[i+4].lines[0].get_ydata().tolist() == [i+1],
                  f"Incorrect power, waveform, spectrogram or observation in window {i}.")
 
+    report["stage"] = "continuous-diagnostics"
+    from .continuous_diagnostics import Diagnostics
+    from .continuous_influence import influence, template
+
+    diagnostic = Diagnostics(view, view.inputs, choice, result)
+    diagnostic.show()
+    _require(diagnostic.tabs.count() == 4, "Missing diagnostic tools.")
+    mark = diagnostic.mask
+    mark.reason.setText("Synthetic edge")
+    mark.apply.click()
+    _wait_for(mark, lambda: not mark.busy, "Could not apply the exclusion.")
+    _require(mark.table.rowCount() == 3 and mark.state(), mark.status.text())
+    calendar = diagnostic.daily
+    calendar.zone.setCurrentText("Arctic/Longyearbyen")
+    calendar.last.setDate(calendar.first.date())
+    calendar.run.click()
+    _wait_for(calendar, lambda: not calendar.busy, "Calendar check timed out.")
+    _require(calendar.table.rowCount() == 1, calendar.status.text())
+    detector = diagnostic.recovery
+    detector.run.click()
+    _wait_for(detector, lambda: not detector.busy, "Detector check timed out.")
+    _require(detector.table.rowCount() == 12, detector.status.text())
+    control = template(choice, result.pair[0], "stack").encode()
+    diagnostic.influence.kind.setCurrentText("stack")
+    diagnostic.influence._show(influence(control, choice, result.pair[0]))
+    _require(diagnostic.influence.table.rowCount() == 3, diagnostic.influence.status.text())
+    diagnostic.close()
+    report["continuous_diagnostics"] = "passed"
+
     report["stage"] = "continuous-export"
     view.save_button.click()
     _require(saved.is_file(), view.status.text())
