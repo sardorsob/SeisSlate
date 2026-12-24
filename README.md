@@ -17,6 +17,8 @@ cd SeisSlate
 
 ### Windows
 
+If you downloaded **SeisSlate-Windows-x64** from a successful Windows desktop build, extract the entire ZIP and double-click `SeisSlate.exe`. Keep the `_internal` folder beside it. This unsigned portable build includes the hammer detector. [Build and check the Windows app](docs/pilot-validation.md#build-a-portable-windows-app)
+
 Use the x64 build of Python 3.13. Run these commands from the SeisSlate folder. The install command adds the app and its desktop dependencies to a local virtual environment.
 
 ```powershell
@@ -41,6 +43,24 @@ For Finder launch, build the local macOS app from the checkout. [Build SeisSlate
 
 Automated desktop checks passed on Apple Silicon macOS with offscreen Qt. Native Windows workstation and field validation are pending. [Pilot validation](docs/pilot-validation.md)
 
+### Optional hammer detector
+
+To suggest arrival picks from two 1,000 Hz recordings, install the [classical hammer picker](https://github.com/sardorsob/Mora-Fluvial-Analysis/blob/6693c27b6a030e07ce996c784b253f12b4fc3a36/fluvial_seismology/scripts/processing/hammer_picker.py) in the same environment. Close SeisSlate and run the command for your system from the checkout. Git downloads the pinned version during setup. The detector runs locally.
+
+**Windows PowerShell**
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install -e ".[desktop,hammer]"
+```
+
+**macOS Terminal**
+
+```sh
+.venv/bin/python -m pip install -e '.[desktop,hammer]'
+```
+
+Relaunch SeisSlate from that environment. You can still import markers, load a CSV, or pick arrivals manually with the desktop installation alone.
+
 ## Try the synthetic example
 
 1. Open SeisSlate and click **Synthetic example** in the toolbar. The example loads two receiver recordings and their starting picks and fits.
@@ -51,7 +71,12 @@ The example also includes a missing arrival at a recording gap. Use the full wal
 
 ## Choose a review workflow
 
-After opening your own recording, choose **Analyze…** to check what is ready and find the next action. In a fresh paired review, import existing Snuffler picks or timestamp lists with **Import marker text…**, import a paired picks CSV, or enter picks manually. [Analyze and import paired picks](docs/pilot-validation.md#analyze-your-own-miniseed)
+Choose **Open pair…** to load two receiver recordings, then **Analyze…**. MiniSEED supplies the waveforms. The synthetic example also includes picks and distances, which is why it can show a fit immediately.
+
+- **Starting with waveforms only?** With the [optional detector](#optional-hammer-detector) installed, zoom to a shared interval and choose **Analyze… → Suggest picks…**. Select a result to inspect the raw waveform. Check up to one onset per receiver, preview a new excluded blow, and click **Apply**. [Review suggested picks](docs/pilot-validation.md#review-suggested-hammer-picks)
+- **Already have picks?** For one Snuffler file containing both receivers, choose **Import combined markers…**. For one file per receiver, choose **Import marker text…**. If the shared interval still has unequal counts, [review the links](docs/pilot-validation.md#import-existing-marker-text) and keep unmatched arrivals. Use **Import picks CSV…** for a paired spreadsheet or **Add blow…** for manual entry.
+- Check the preview and click **Apply** to populate the table. **Analyze… → Review next issue** takes you to the first incomplete blow requested for the fit. Apply each edit you want to keep. Manually added blows start outside the fit. Use **Toggle fit inclusion** when you’re ready to include one.
+- Choose **Analyze… → Show paired review** to see the table and plot. A fitted line needs at least two included, confirmed pairs with resolved samples, distances and distinct arrival time differences. [Walk through a paired review](docs/pilot-validation.md#analyze-your-own-miniseed)
 
 | To do this | Where to start |
 | --- | --- |

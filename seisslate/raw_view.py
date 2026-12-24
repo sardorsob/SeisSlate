@@ -214,6 +214,8 @@ class RawView(QWidget):
                                       color="#824413", linestyle="--", clip_on=False)
                 cursor, = self.axes.plot([], [], linestyle="none", marker="s", markersize=7,
                                          markerfacecolor="none", color="#242424", clip_on=False, zorder=4)
+                # The empty cursor can shrink the axes on repeated draws before the next Qt repaint.
+                cursor.set_in_layout(False)
                 self.axes.set_navigate(False)
                 self.axes.set_xlabel("Time from span start (s)", fontsize=10)
                 self.axes.set_ylabel("Raw value", fontsize=10)

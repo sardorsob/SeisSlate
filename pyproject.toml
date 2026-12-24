@@ -12,6 +12,7 @@ dependencies = ["numpy>=1.26,<3", "obspy==1.5.2"]
 
 [project.optional-dependencies]
 desktop = ["pyrocko==2026.11.5", "PyQt5==5.15.11", "matplotlib>=3.8"]
+hammer = ["fluvial-hammer-picker @ git+https://github.com/sardorsob/Mora-Fluvial-Analysis.git@6693c27b6a030e07ce996c784b253f12b4fc3a36"]
 
 [project.gui-scripts]
 seisslate = "seisslate.ui:main"

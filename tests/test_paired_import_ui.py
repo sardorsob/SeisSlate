@@ -13,6 +13,103 @@ HAS_DESKTOP = all(find_spec(name) for name in ("pyrocko", "PyQt5"))
 
 @skipUnless(HAS_DESKTOP, "Install SeisSlate with the desktop extra")
 class PairedImportWorkbenchTest(TestCase):
+    def test_import_extensionless_combined_snuffler_markers_from_analyze_and_file(self):
+        from PyQt5.QtCore import QTimer
+        from PyQt5.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
+
+        from seisslate.ui import launch_workbench
+
+        fixture = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic"
+        with TemporaryDirectory() as directory:
+            markers = Path(directory) / "picks"
+            output = Path(directory) / "review.csv"
+            marker_text = (
+                "# Snuffler Markers File Version 0.2\n"
+                "2000-01-01 00:00:03.500 0 XX.ORIG..EHZ\n"
+                "2000-01-01 00:00:00.400 0 XX.CALB..EHZ\n"
+                "2000-01-01 00:00:00.360000001 0 XX.ORIG..EHZ\n"
+                "2000-01-01 00:00:02.165 0 XX.ORIG..EHZ\n"
+                "2000-01-01 00:00:02.145 0 XX.CALB..EHZ\n"
+            )
+            markers.write_text(marker_text, encoding="utf-8")
+
+            def exercise(wb):
+                self.assertFalse(wb.import_combined_action.isEnabled())
+                files = [(str(fixture / f"{role}.mseed"), "") for role in ("original", "calibration")]
+                with patch.object(QFileDialog, "getOpenFileName", side_effect=files), patch.object(
+                    QInputDialog, "getMultiLineText", return_value=("", True)
+                ):
+                    wb.open_pair_action.trigger()
+                file_menu = next(action.menu() for action in wb.window.menuBar().actions() if action.text() == "&File")
+                self.assertIn(wb.import_combined_action, file_menu.actions())
+                self.assertTrue(wb.import_combined_action.isEnabled())
+                wb.window.resize(1024, 768)
+                seen = {}
+                execute = QMessageBox.exec_
+
+                def choose_import():
+                    dialog = QApplication.activeModalWidget()
+                    buttons = {button.text(): button for button in dialog.buttons()}
+                    seen["width"] = dialog.width()
+                    button = buttons.get("Import combined markers…")
+                    if button is None:
+                        dialog.close()
+                    else:
+                        button.click()
+
+                def review(dialog):
+                    if dialog.text() == "Paired review":
+                        self.assertIn("one Snuffler file with both receivers", dialog.informativeText())
+                        self.assertIn("two marker files", dialog.informativeText())
+                        self.assertIn("paired CSV", dialog.informativeText())
+                        QTimer.singleShot(0, choose_import)
+                        return execute(dialog)
+                    if dialog.standardButtons() & QMessageBox.Yes:
+                        for identity in (markers.name, "XX.ORIG..EHZ", "XX.CALB..EHZ"):
+                            self.assertIn(identity, dialog.text())
+                        for detail in ("2 pick(s) per receiver", "1 Original and 0 Calibration", "order", "UTC"):
+                            self.assertIn(detail, dialog.informativeText())
+                        self.assertEqual(dialog.standardButton(dialog.defaultButton()), QMessageBox.Cancel)
+                        return QMessageBox.Cancel if not output_chosen else QMessageBox.Yes
+                    self.assertIn("observations", dialog.text())
+                    self.assertEqual(wb.table.rowCount(), 0)
+                    self.assertIsNotNone(wb.history.draft)
+                    return QMessageBox.Ok
+
+                output_chosen = False
+                with (
+                    patch.object(QFileDialog, "getOpenFileName", return_value=(str(markers), "All files (*)")) as opened,
+                    patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")) as save,
+                    patch.object(QMessageBox, "exec_", new=review),
+                ):
+                    wb.analyze_action.trigger()
+                    self.assertIn("width", seen, wb.status.text())
+                    self.assertLess(seen["width"], wb.window.width() * 0.7)
+                    self.assertEqual(opened.call_count, 1)
+                    self.assertEqual(opened.call_args.args[-1].split(";;")[0], "All files (*)")
+                    save.assert_not_called()
+                    self.assertFalse(output.exists())
+                    self.assertIsNone(wb.history.draft)
+                    output_chosen = True
+                    wb.import_combined_action.trigger()
+                    self.assertEqual(opened.call_count, 2)
+                    save.assert_called_once()
+                    self.assertTrue(output.is_file(), wb.status.text())
+                    self.assertFalse(wb.import_combined_action.isEnabled())
+                    wb.buttons["apply"].click()
+
+                first, second = wb.state().blows
+                self.assertEqual((first.original.imported_ns, first.calibration.imported_ns),
+                                 (946684800360000001, 946684800400000000))
+                self.assertEqual(second.original.imported_ns, 946684802165000000)
+                self.assertIsNone(second.original.reviewed_ref)
+                self.assertEqual(first.pair_status, "ambiguous")
+                self.assertIsNone(first.distance_original_m)
+                self.assertFalse(wb.import_combined_action.isEnabled())
+
+            launch_workbench(check=exercise)
+            self.assertEqual(markers.read_text(encoding="utf-8"), marker_text)
+
     def test_import_full_marker_lists_into_a_recording_clip(self):
         from PyQt5.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 

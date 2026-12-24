@@ -34,14 +34,36 @@ Use **Analyze…** after opening a recording. In a paired review it shows the ap
 
 Two receiver recordings supply waveforms and sample times. SeisSlate adjusts the waveform display limit for wider views. When a view spans more samples than the largest display setting can draw, zoom in from the coverage overview. For a paired fit, supply same-blow picks, source-to-receiver distances in metres, and which observations to include. A numerical slope and a field velocity interpretation have separate requirements.
 
+### Review suggested hammer picks
+
+Install the [optional hammer detector](../README.md#optional-hammer-detector). If you also have saved markers, import those first into a fresh review. You can then compare suggestions with an existing blow.
+
+1. Choose **Open pair…** and zoom to the interval of interest. Choose **Analyze… → Suggest picks…**. The scan uses the visible interval where both recordings overlap. It needs more than one second and at most one hour of continuous, unmasked, finite samples on aligned 1,000 Hz grids. It uses the original samples independently for each receiver. Snuffler display filters have no effect.
+2. Select a row in **Hammer suggestions** to inspect the waveform and raw samples. The trigger is the detector’s initial signal. The onset is its estimate of when motion began. Only rows labelled **Onset** can supply a pick. Edge, flat reference, and unresolved triggers have no usable onset. Contrast describes amplitude relative to the local background. It gives no probability that a strike occurred.
+3. Check **Use** for one onset on either receiver or one on each. Compare both traces before linking two arrivals. **Reject row** removes a suggestion from this list only. **Dismiss** closes the list without changing the review.
+4. Preview a new excluded blow or select an existing blow in **Paired review** and preview an update. Check the target blow and receiver before choosing **Apply** or **Cancel preview**. Updating a pick preserves the imported time. One arrival leaves a blow unmatched. Two arrivals require a new same-strike decision. Verify **Pair status…**, distances and fit inclusion separately.
+5. Choose **Analyze… → Rescan last hammer window** to run the detector again after inspecting a close-up. A new scan can bring back rejected suggestions. Changing the interval can change the background estimate and the available samples near each edge.
+
+The [classical picker](https://github.com/sardorsob/Mora-Fluvial-Analysis/blob/6693c27b6a030e07ce996c784b253f12b4fc3a36/fluvial_seismology/scripts/processing/hammer_picker.py) runs with its default settings. It can miss strikes or respond to other signals. Check the original recording and field notes before interpreting a pair. Save the review to keep applied edits. The suggestion list is temporary.
+
+**Compare a saved pick.** Select a blow in **Paired review**, then highlight an onset in **Hammer suggestions**. The time difference compares that onset with the same receiver’s current sample. If the imported time falls between samples and you haven’t assigned a sample, the comparison uses the saved UTC and labels it **off grid**. A small difference alone cannot confirm that the two receivers recorded the same strike.
+
 ### Import existing marker text
 
-1. Open both MiniSEED recordings, then choose **Analyze… → Import marker text…**. Select the Original receiver's pick file and then the Calibration receiver's file. The importer accepts channel-bound Snuffler 0.2 or 0.3 point markers and text lists with one timestamp per line. It checks the file contents, so a `.txt` extension is fine. [Snuffler marker format](https://pyrocko.org/docs/current/formats/snuffler_markers.html)
-2. Check that times without an offset are UTC. If the files have different pick counts, SeisSlate checks whether the lists have equal counts within the open recordings’ shared time span. If so, review the retained and excluded counts before continuing. Picks inside that span stay available for review even if they fall in a recording gap. Check that both lists contain the same strikes in the same order. SeisSlate assigns labels such as `B01` and leaves every proposed pairing ambiguous. A blow ID labels one strike and its two receiver picks.
-3. Save the generated picks CSV. The preview overlays the imported arrival times on the left waveforms. Choose **Apply** to keep the arrivals. A timestamp between samples stays visible for review. To assign a source sample, mark a point on the receiver track, choose **Use point** and confirm any proposed snap.
-4. Confirm each same-strike pair with **Pair status…** and enter both **Distances…** in metres. Apply each change. **Analyze… → Show paired review** opens the table and fit panel. A plotted fit requires enough eligible pairs with resolved samples and distance measurements. To enter geometry in bulk, cancel the preview, fill out the generated CSV and import it when ready.
+Open both MiniSEED recordings and choose **Analyze…**. Pick the import option that matches how you saved the arrivals.
 
-Keep the original marker text files and the generated CSV with the recordings. The conversion imports arrival times and checks trace IDs in Snuffler files. Phase labels, event links and uncertainty stay in the original text. The session records the generated CSV's fingerprint and row numbers. A pick that cannot be mapped to an exact waveform sample remains unresolved. Fix mismatched lists or unsupported rows in the original pick workflow before trying the import again.
+| What you have | What to choose |
+| --- | --- |
+| One Snuffler file with both receivers | **Import combined markers…**. Each point must name exactly one of the two trace IDs shown in the review. SeisSlate separates the points by trace ID and keeps the file order within each receiver. |
+| One file per receiver | **Import marker text…**. Select Original first, then Calibration. Each file can contain Snuffler points or a list of timestamps, one per line. For plain timestamps, check the receiver assignment carefully because the file has no trace IDs. |
+
+SeisSlate reads [Snuffler 0.2 and 0.3 point markers](https://pyrocko.org/docs/current/formats/snuffler_markers.html), including phase picks. The combined file chooser shows **All files** by default, so files without extensions are visible. Keep the source files. Phase labels, event links and uncertainty stay in them. The review records the generated CSV’s fingerprint and row numbers.
+
+1. **Check the recordings.** Verify the channel IDs and confirm that times without an offset are UTC. Each receiver must have at least one input mark. When counts differ, SeisSlate keeps marks within the recordings’ shared time span and shows how many it omitted. Picks in gaps inside that span stay unresolved.
+2. **Review the links.** With equal counts, confirm row order only if both receivers list the same strikes in the same order. With unequal retained counts, select one mark per receiver and choose **Link selected picks**. The signed lag is Original minus Calibration. If you have a defensible maximum absolute lag, enter it in milliseconds and choose **Propose links**. Each pick must have exactly one possible counterpart within that bound across the full retained lists. Use **Split selected link** to undo a link, then **Continue to save CSV…**. Linked pairs start as ambiguous with blank distances. Every unlinked mark stays in its own excluded row.
+3. **Save the generated CSV** separately from the inputs. Inspect the marker overlays on the waveforms, then choose **Apply** to populate the table. To add geometry in bulk, cancel the preview, edit the generated CSV and import it into the fresh review.
+4. **Choose Analyze… → Review next issue** to jump to a blow that needs attention. Verify a shared strike with **Pair status…**. For a pick between samples, mark a point on the receiver track and choose **Use point**. Inspect any proposed snap before accepting it. Enter both **Distances…** in metres. Apply each change.
+5. **Choose Analyze… → Show paired review** to see the table and fit plot. The line requires at least two eligible pairs with distinct signed arrival time differences. A numerical fit alone does not establish field velocity.
 
 ### Import paired picks from a CSV
 
@@ -118,6 +140,32 @@ build/macos/venv/bin/python -m PyInstaller --noconfirm --workpath build/macos/wo
 ```
 
 Open `dist/SeisSlate.app` from Finder. The bundle includes the synthetic example and its expected source checksums. Try **Synthetic example**, confirm that the waveforms, table, and fit load, then save and reopen a review. Repeat after copying the app to a folder outside the checkout. Build and use this bundle locally. Downloadable distribution has a separate signing and verification process. [Apple distribution guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+## Build a portable Windows app
+
+Use Git and x64 Python 3.13 on Windows. Run these commands in PowerShell from the SeisSlate checkout.
+
+```powershell
+py -3.13 -m venv build\windows\venv
+$python = '.\build\windows\venv\Scripts\python.exe'
+& $python -m pip install --only-binary=:all: -r tools/windows-build-requirements.txt
+& $python -m pip install --no-build-isolation -c tools/windows-build-requirements.txt ".[desktop,hammer]"
+& $python -m pip check
+& $python -m PyInstaller --noconfirm --workpath build/windows/work --distpath dist tools/windows_app.spec
+```
+
+Double-click `dist\SeisSlate\SeisSlate.exe`. Keep the entire folder together when moving it. The app includes the detector and runs without a separate Python installation.
+
+The **Windows desktop build** workflow launches the executable from a different folder, checks that it opens and closes, then drives **Analyze…** using synthetic MiniSEED recordings. The **windows-analyze-report** artifact contains the results. A successful build also provides the **SeisSlate-Windows-x64** ZIP. To repeat the packaged analysis check locally, run the following commands.
+
+```powershell
+$report = Join-Path $env:TEMP ('seisslate-analyze-' + [guid]::NewGuid() + '.json')
+$check = Start-Process .\dist\SeisSlate\SeisSlate.exe -ArgumentList "--smoke-analyze `"$report`"" -Wait -PassThru
+Get-Content -LiteralPath $report
+$check.ExitCode
+```
+
+Expect exit code `0`, a `passed` result, the `windows` Qt backend, and hammer onsets at sample 2600 on Original and 2507 on Calibration. Those indices belong to different recording start times. They check the software on known inputs. Field accuracy requires a separate comparison with reviewed recordings.
 
 ## Windows workstation
 

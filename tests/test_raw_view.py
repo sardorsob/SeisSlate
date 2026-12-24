@@ -69,6 +69,15 @@ class RawViewTest(TestCase):
         self.assertIn("Raw -48", self.panel.readout.text())
         self.assertIs(self.panel.view, view)
 
+    def test_repeated_span_changes_preserve_visible_axes_before_idle_repaint(self):
+        source = segment(np.arange(400, dtype=np.int32), Fraction(1000))
+        self.app.processEvents()
+        for start in range(12):
+            span = SampleSpan(source.segment_id, start, start + 301)
+            self.panel.show_span(source, span, point=source.ref(start + 150))
+            self.assertGreater(self.panel.axes.get_position().height, 0.3)
+            self.assertEqual(self.panel.view.point, source.ref(start + 150))
+
     def test_one_sample_and_equal_inclusive_bounds(self):
         source = segment(np.array([9, -7, 11], dtype=np.int32), Fraction(3, 2))
         point = source.ref(1)

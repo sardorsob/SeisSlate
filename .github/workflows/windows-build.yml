@@ -1,0 +1,155 @@
+name: Windows desktop build
+
+on:
+  push:
+    branches: [codex/review-guidance, codex/windows-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Install build dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r tools/windows-build-requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-build-isolation -c tools/windows-build-requirements.txt ".[desktop,hammer]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+      - name: Build the windowed executable
+        run: python -m PyInstaller --noconfirm --workpath build/windows/work --distpath dist tools/windows_app.spec
+      - name: Relocate the Windows build
+        id: relocate
+        run: |
+          $testRoot = Join-Path $env:RUNNER_TEMP 'SeisSlate écran'
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          Copy-Item -Recurse dist/SeisSlate $testRoot
+          "SEISSLATE_TEST_ROOT=$testRoot" >> $env:GITHUB_ENV
+      - name: Check normal Windows launch and close
+        run: |
+          $testRoot = $env:SEISSLATE_TEST_ROOT
+          $exe = Join-Path $testRoot 'SeisSlate/SeisSlate.exe'
+          $env:PYROCKO_DIR = Join-Path $testRoot 'pyrocko'
+          $env:MPLCONFIGDIR = Join-Path $testRoot 'matplotlib'
+          $env:SEISSLATE_STARTUP_LOG = Join-Path $testRoot 'normal-startup.log'
+          New-Item -ItemType Directory -Path $env:PYROCKO_DIR, $env:MPLCONFIGDIR | Out-Null
+          Remove-Item Env:PYTHONPATH, Env:PYTHONHOME, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+
+          $app = Start-Process -FilePath $exe -WorkingDirectory $testRoot -PassThru
+          try {
+            Write-Host "Normal launch PID $($app.Id). Runner desktop interactive: $([Environment]::UserInteractive)."
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            $lastWindow = $null
+            $ready = $false
+            while ([DateTime]::UtcNow -lt $deadline) {
+              $app.Refresh()
+              if ($app.HasExited) {
+                throw "Normal launch exited before opening its window (exit $($app.ExitCode))."
+              }
+              $handle = $app.MainWindowHandle
+              $title = $app.MainWindowTitle
+              $window = "handle=$handle title=[$title]"
+              if ($window -cne $lastWindow) {
+                Write-Host "Normal launch window $window"
+                $lastWindow = $window
+              }
+              # Windows Qt can append the application display name set by Snuffler.
+              if ($handle -ne 0 -and $title -cin @('SeisSlate', 'SeisSlate - Snuffler')) {
+                $ready = $true
+                break
+              }
+              Start-Sleep -Milliseconds 250
+            }
+            if (-not $ready) {
+              throw "Normal launch remained open for 45 seconds without a SeisSlate window ($lastWindow)."
+            }
+            if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(10000)) {
+              throw "Normal launch did not close its window within 10 seconds ($lastWindow)."
+            }
+            Write-Host "Normal launch closed $window with exit $($app.ExitCode)."
+            if ($app.ExitCode -ne 0) {
+              throw "Normal launch returned exit $($app.ExitCode) on close."
+            }
+          } finally {
+            if (-not $app.HasExited) { $app.Kill($true) }
+            if (Test-Path -LiteralPath $env:SEISSLATE_STARTUP_LOG -PathType Leaf) {
+              Get-Content -LiteralPath $env:SEISSLATE_STARTUP_LOG
+            } else {
+              Write-Host 'No desktop entry log was created.'
+            }
+          }
+      - name: Check packaged Analyze and suggested hammer picks on Windows Qt
+        if: ${{ !cancelled() && steps.relocate.outcome == 'success' }}
+        run: |
+          $testRoot = $env:SEISSLATE_TEST_ROOT
+          $exe = Join-Path $testRoot 'SeisSlate/SeisSlate.exe'
+          $env:SEISSLATE_STARTUP_LOG = Join-Path $testRoot 'analyze-startup.log'
+          Remove-Item Env:PYTHONPATH, Env:PYTHONHOME, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $report = Join-Path $testRoot 'analyze-smoke.json'
+          $smoke = Start-Process -FilePath $exe -WorkingDirectory $testRoot -PassThru `
+            -ArgumentList "--smoke-analyze `"$report`""
+          Write-Host "Packaged Analyze PID $($smoke.Id)."
+          try {
+            if (-not $smoke.WaitForExit(120000)) {
+              $smoke.Refresh()
+              throw "Packaged Analyze timed out (handle=$($smoke.MainWindowHandle) title=[$($smoke.MainWindowTitle)])."
+            }
+          } finally {
+            if (-not $smoke.HasExited) { $smoke.Kill($true) }
+            if (Test-Path -LiteralPath $env:SEISSLATE_STARTUP_LOG -PathType Leaf) {
+              Get-Content -LiteralPath $env:SEISSLATE_STARTUP_LOG
+            } else {
+              Write-Host 'No desktop entry log was created.'
+            }
+          }
+          Write-Host "Packaged Analyze exited with status $($smoke.ExitCode)."
+          if (-not (Test-Path -LiteralPath $report -PathType Leaf)) {
+            throw "The packaged Analyze smoke produced no report (exit $($smoke.ExitCode))."
+          }
+          Copy-Item -LiteralPath $report -Destination build/windows/analyze-smoke.json
+          $json = Get-Content -Raw -LiteralPath $report
+          Write-Host $json
+          $result = $json | ConvertFrom-Json
+          if ($smoke.ExitCode -ne 0 -or $result.status -ne 'passed' -or
+              -not $result.frozen -or $result.qt_backend -ne 'windows') {
+            throw 'The packaged Analyze smoke must pass using the Windows Qt backend.'
+          }
+          if ($result.hammer.status -ne 'passed' -or $result.hammer.picker_version -ne '0.1.0' -or
+              $result.hammer.original_sample -ne 2600 -or $result.hammer.calibration_sample -ne 2507) {
+            throw 'The bundled hammer picker must find both expected synthetic arrivals.'
+          }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $exe | Format-List
+      - name: Test hammer review and marker reconciliation
+        run: python -B -m unittest -v tests.test_hammer tests.test_hammer_ui tests.test_marker_import tests.test_marker_reconcile
+      - name: Save the Analyze report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-analyze-report
+          path: build/windows/analyze-smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Save the tested portable Windows app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: SeisSlate-Windows-x64
+          path: dist/SeisSlate/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 14
