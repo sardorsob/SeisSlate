@@ -88,6 +88,7 @@ Choose **Continuous Review… → Open folder…** to inspect MiniSEED 2 files b
 1. Select a day and use **Intervals…** to jump to a gap or overlap. Load **StationXML…** if you have the instrument metadata.
 2. Select a channel and day, enter two start times, choose a duration and frequency band, then click **Compare**. Zoom either spectrogram to inspect the same elapsed time in both windows.
 3. Use **Observations CSV…** to put river depth, bedload or another series below the plots. **Details…** shows the original observation times, units and measurement methods.
+4. Click **Diagnostics…** below the plots to [check what changes the result](docs/pilot-validation.md#check-what-changes-the-result). Drag across a burst to preview its effect, compare the same local hour across dates, test synthetic pulses against the recorded noise, or inspect which band or stack member matters most.
 
 You can also [check event counts against detector uptime](docs/pilot-validation.md#count-detections-during-known-detector-uptime) with a catalogue and run log. The [Continuous Review guide](docs/pilot-validation.md#continuous-review) explains the CSV columns, missing results, and how to repeat the Hansbreen glacier and Eshtemoa river checks.
 

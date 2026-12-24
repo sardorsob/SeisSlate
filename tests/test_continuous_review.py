@@ -151,3 +151,18 @@ class ReviewTests(unittest.TestCase):
             first, second = csv.DictReader(f)
         self.assertEqual(float(first["live_seconds"]), 2)
         self.assertEqual(second["detections_per_live_hour"], "")
+
+    def test_masked_comparison_round_trip_requires_source_and_preserves_v1(self):
+        from seisslate.continuous_review import restore_session
+        path = self.root / "marks.json"
+        masks = {"side": 0, "marks": [{"start": 0, "stop": 1, "reason": "burst"}], "quiet": 1}
+        save(path, self.inputs, self.settings, masks=masks)
+        self.assertEqual(restore_session(path, self.inputs), (self.settings, masks))
+        with self.assertRaisesRegex(ValueError, "mask"):
+            restore(path, self.inputs)
+        with self.assertRaisesRegex(ValueError, "match"):
+            restore_session(
+                path, replace(self.inputs, source=replace(self.inputs.source, hashes={})))
+        old = self.root / "v1.json"
+        save(old, self.inputs, self.settings)
+        self.assertEqual(restore_session(old, self.inputs), (self.settings, {}))
