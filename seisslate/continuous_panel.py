@@ -95,7 +95,7 @@ class Panel(qw.QWidget):
         fields = ("source_set_sha256", "review_channel", "a_utc", "b_utc", "window_seconds",
                   "review_hz", "review_low_hz", "review_high_hz", "series", "summary")
         context = (stamp, c.channel, utc(c.a), utc(c.b), c.seconds, c.rate or None,
-                   c.low if c.rate else None, c.high if c.rate else None, c.series, self._caption)
+                   c.low, c.high, c.series, self._caption)
         with path.open("x", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream)
             writer.writerow(_csv_text(str(key)) for key in (*self._headers, *fields))

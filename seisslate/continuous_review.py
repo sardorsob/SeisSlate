@@ -95,6 +95,13 @@ class Selection:
     high: float
     series: str
 
+    def band_mask(self, frequency: np.ndarray) -> np.ndarray:
+        if self.rate == self.low == self.high == 0:
+            return np.ones(len(frequency), dtype=bool)  # legacy grid reviews
+        if not 0 <= self.low < self.high:
+            raise ValueError("Choose an increasing frequency band")
+        return (frequency >= self.low) & (frequency <= self.high)
+
 
 @dataclass(frozen=True)
 class Window:
@@ -178,6 +185,8 @@ def _measure(inputs: Inputs, choice: Selection, start: int) -> Window:
 def compare(inputs: Inputs, choice: Selection) -> Result:
     if not 2 <= choice.seconds <= 86400:
         raise ValueError("Choose a duration of 2 to 86,400 seconds")
+    if isinstance(inputs.source, Grid) and not choice.band_mask(inputs.source.frequency).any():
+        raise ValueError("No published bins in the selected frequency band")
     if isinstance(inputs.source, Index) and not any(
         r.channel == choice.channel and r.rate == choice.rate for r in inputs.source.runs
     ):

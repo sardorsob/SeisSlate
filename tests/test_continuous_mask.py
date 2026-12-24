@@ -19,6 +19,15 @@ class MaskTests(unittest.TestCase):
         self.window = Window(-3 * NS, data, 4, np.array([]), np.array([]), 1,
                              np.empty((0, 0)), [], None, None, "No StationXML")
 
+    def test_two_gaps_cannot_count_as_matched_exclusions(self):
+        self.window.samples[4:8] = np.nan
+        self.window.samples[20:24] = np.nan
+        before, after, quiet = sensitivity(self.window, self.choice, (Mark(1, 2, "gap"),), 5)
+        self.assertEqual(before.frames, after.frames)
+        self.assertFalse(quiet.matched)
+        self.assertIsNone(quiet.value)
+        self.assertIn("unchanged", after.status)
+
     def test_frozen_frame_boundaries_and_unique_support_across_midnight(self):
         original = self.window.samples.copy()
         before, after, control = sensitivity(self.window, self.choice, (Mark(2, 3, "burst"),), 5)

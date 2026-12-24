@@ -1,6 +1,6 @@
 """Sensitivity to excluding intervals on a frozen UTC spectral lattice."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -75,7 +75,7 @@ def sensitivity(window: Window, choice: Selection, marks: tuple[Mark, ...],
         times = (spec.centers - 1) * NS
         frequency = spec.frequency
         values = spec.values
-    band = (frequency >= choice.low) & (frequency <= choice.high)
+    band = choice.band_mask(frequency)
     valid = np.isfinite(values[band]).all(axis=0) & band.any()
 
     def remaining(spans: list[tuple[int, int]]) -> np.ndarray:
@@ -113,6 +113,8 @@ def sensitivity(window: Window, choice: Selection, marks: tuple[Mark, ...],
 
     before = summary(valid, window.status)
     after = summary(remaining(intervals), "Marked intervals excluded")
+    if before.frames and before.frames == after.frames:
+        after = replace(after, status="No eligible frames removed · unchanged")
     if invalid_control:
         control = Summary(0, None, None, {}, "Choose a disjoint quiet interval within this window")
     elif spec is None:
@@ -121,6 +123,8 @@ def sensitivity(window: Window, choice: Selection, marks: tuple[Mark, ...],
         keep = remaining([(start, stop)])
         if after.value is None:
             control = Summary(0, None, None, {}, "No masked power for comparison")
+        elif before.frames == after.frames == keep.sum():
+            control = Summary(before.frames, before.seconds, None, {}, "Withheld · neither removed valid frames")
         elif (after.frames, after.seconds) != (keep.sum(), support(keep).sum()):
             control = Summary(int(keep.sum()), int(support(keep).sum()), None,
                               _lost(window.start_ns, baseline & ~support(keep)),

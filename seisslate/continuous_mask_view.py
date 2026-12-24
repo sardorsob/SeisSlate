@@ -83,7 +83,7 @@ class MaskPanel(Panel):
         self.selector = SpanSelector(self.ax, self._select, "horizontal", button=MouseButton.LEFT)
         self._shading = []
         if w.samples is None:
-            band = (w.frequency >= self.choice.low) & (w.frequency <= self.choice.high)
+            band = self.choice.band_mask(w.frequency)
             if band.any():
                 self.ax.plot(w.centers, w.db[band].mean(axis=0), ".", color="#1e527a", ms=4)
             self.ax.set_ylabel("Band mean (dB)")
