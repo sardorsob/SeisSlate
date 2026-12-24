@@ -1,8 +1,9 @@
 import csv
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -33,13 +34,67 @@ class ReviewTests(unittest.TestCase):
         meta.inspect.return_value = Inspection("Response present", ("x", CHANNEL, 0, None))
         inputs = Inputs(self.inputs.source, meta)
         self.assertEqual(compare(inputs, self.settings).ratio, 1)
-        from dataclasses import replace
         gap = compare(inputs, replace(self.settings, b=EPOCH+NS))
         self.assertIsNone(gap.ratio)
         self.assertIsNone(gap.pair[1].power)
         self.assertIn("gap", gap.pair[1].status.lower())
         meta.inspect.side_effect = [Inspection("Response present", ("x", CHANNEL, n, None)) for n in (1, 2)]
         self.assertIsNone(compare(inputs, self.settings).ratio)
+
+    def test_rate_change_and_grid_conflict_leave_the_other_window_usable(self):
+        wave = [0, 4, 0, -4] * 50
+        write_source(self.file, [(-2*NS, 100, wave), (0, 50, wave), (5*NS + 1000, 100, wave)])
+        inputs = Inputs(scan_folder(self.root))
+        for start, message in [(EPOCH, "rate"), (EPOCH + 5*NS, "grid")]:
+            for key in ("a", "b"):
+                with self.subTest(start=start, key=key):
+                    settings = replace(self.settings, a=EPOCH-2*NS, b=EPOCH-2*NS)
+                    result = compare(inputs, replace(settings, **{key: start}))
+                    blank, good = result.pair if key == "a" else result.pair[::-1]
+                    self.assertIn(message, blank.status)
+                    self.assertTrue(np.isnan(blank.samples).all())
+                    self.assertTrue(np.isnan(blank.db).all())
+                    self.assertIsNone(blank.power)
+                    self.assertIsNone(blank.rms)
+                    self.assertIsNone(result.ratio)
+                    self.assertAlmostEqual(good.power, 8)
+        write_source(self.file, [(0, 100, wave)])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            compare(inputs, self.settings)
+
+    def test_nonfinite_ratio_and_spectral_overflow_are_withheld(self):
+        meta = Mock()
+        meta.inspect.return_value = Inspection("Response present", ("x", CHANNEL, 0, None))
+        inputs = Inputs(self.inputs.source, meta)
+        wave = np.tile([0., 1., 0., -1.], 50)
+        for scale_a, scale_b in [(1e-140, 1e140), (1e140, 1e-140), (1, 1e300)]:
+            with self.subTest(a=scale_a, b=scale_b), patch.object(
+                type(inputs.source), "window", side_effect=[wave * scale_a, wave * scale_b]
+            ):
+                result = compare(inputs, self.settings)
+                self.assertIsNone(result.ratio)
+                if scale_b == 1e300:
+                    self.assertIn("Nonfinite spectral", result.pair[1].status)
+                    self.assertIsNone(result.pair[1].power)
+                else:
+                    self.assertIn("numeric range", result.reason)
+
+    def test_export_keeps_method_order_and_quotes_formula_text(self):
+        track = self.root / "context.csv"
+        track.write_text("utc,series,value,unit,method\n"
+                         "2000-01-01T00:00:01Z,=stage,,@cm,alpha\n"
+                         "2000-01-01T00:00:00Z,=stage,1,@cm,+probe\n")
+        inputs = Inputs(self.inputs.source, tracks=read_tracks(track))
+        settings = replace(self.settings, series="=stage")
+        table = self.root / "summary.csv"
+        export(table, inputs, settings, compare(inputs, settings))
+        with table.open() as handle:
+            first, second = csv.DictReader(handle)
+        self.assertEqual(first["observation_methods"], "")
+        self.assertEqual(second["series"], "'=stage")
+        self.assertEqual(second["observation_unit"], "'@cm")
+        self.assertEqual(second["observation_methods"], "'+probe | alpha")
+        self.assertEqual(second["missing_values"], "1")
 
     def test_replay_requires_matching_sources_and_protects_inputs(self):
         path = self.root / "saved.json"

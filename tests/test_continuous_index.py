@@ -51,9 +51,9 @@ class ContinuousIndexTests(unittest.TestCase):
         ])
         index = self.api.scan_folder(self.folder)
         self.assertEqual([run.start_ns - EPOCH for run in index.runs], [0, 2 * MS + 1000, 6 * MS])
-        with self.assertRaisesRegex(ValueError, "grid"):
+        with self.assertRaisesRegex(self.api.WindowConflict, "grid"):
             index.window(CHANNEL, EPOCH, EPOCH + 5 * MS, 1000)
-        with self.assertRaisesRegex(ValueError, "rate"):
+        with self.assertRaisesRegex(self.api.WindowConflict, "rate"):
             index.window(CHANNEL, EPOCH + 5 * MS, EPOCH + 10 * MS, 1000)
         for rate in (0, -1, 3, np.nan, np.inf):
             with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, "rate"):

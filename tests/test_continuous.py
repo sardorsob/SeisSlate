@@ -34,6 +34,14 @@ class ContinuousTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 spectrum(data, 100, low, high)
 
+    def test_finite_samples_with_overflow_do_not_produce_measurements(self):
+        for values in ([1e300, -1e300], [1e300, 1e300]):
+            with self.subTest(values=values), np.errstate(all="raise"):
+                result = spectrum(np.tile(values, 100), 100, 1, 50)
+                self.assertIsNone(result.power)
+                self.assertIsNone(result.rms)
+                self.assertFalse(np.isinf(result.values).any())
+
     def test_csv_instant_intervals_missing_offsets_and_invalid(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "context.csv"

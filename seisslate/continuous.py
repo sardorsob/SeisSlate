@@ -31,6 +31,7 @@ class Spectrum:
     power: float | None
 
 
+@np.errstate(over="ignore", invalid="ignore")
 def spectrum(samples: np.ndarray, rate: float, low: float, high: float) -> Spectrum:
     """Two-second periodic Hann, one-second hop. No padding or gap filling."""
     if not 1 <= rate <= 1_000_000 or int(rate) != rate:
@@ -54,11 +55,14 @@ def spectrum(samples: np.ndarray, rate: float, low: float, high: float) -> Spect
         block -= block.mean(axis=1, keepdims=True)
         density = np.abs(np.fft.rfft(block * taper, axis=1)) ** 2 / (rate * (taper @ taper))
         density[:, 1:-1] *= 2
+        density[~np.isfinite(density).all(axis=1)] = np.nan
         values[:, valid] = density.T
     rms = power = None
     if valid.all():
         rms = float(np.sqrt(np.mean(data**2)))
         power = float(values[selected].mean(axis=1).sum() * 0.5)
+        if not math.isfinite(rms) or not math.isfinite(power):
+            rms = power = None
     return Spectrum(frequency, np.arange(1, len(frames) + 1), values, rms, power)
 
 

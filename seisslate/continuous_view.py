@@ -13,7 +13,7 @@ from .continuous import Grid, NS, read_grid, read_tracks, utc
 from .continuous_index import Index, scan_folder
 from .continuous_metadata import read_metadata
 from .continuous_plot import draw
-from .continuous_review import Inputs, Selection, compare, days, export, restore, save
+from .continuous_review import DAY, Inputs, Selection, compare, days, export, restore, save
 from .sources import utc_ns
 
 
@@ -112,6 +112,9 @@ class ContinuousReview(qw.QMainWindow):
             grid.addWidget(field, i, 1)
         grid.addWidget(_label("Length"), 0, 2)
         grid.addWidget(self.duration, 0, 3)
+        self.rates = qw.QComboBox()
+        self.rates.currentIndexChanged.connect(self._rate)
+        grid.addWidget(self.rates, 0, 4)
         grid.addWidget(self.band, 1, 2)
         for i, box in enumerate((self.low, self.high)):
             box.setRange(0, 1e6)
@@ -122,6 +125,9 @@ class ContinuousReview(qw.QMainWindow):
             grid.addWidget(box, 1, 3+i)
         grid.addWidget(_label("Observations"), 0, 5)
         grid.addWidget(self.series, 1, 5)
+        self.details = qw.QPushButton("Details…")
+        self.details.clicked.connect(self._details)
+        grid.addWidget(self.details, 0, 6)
         self.compare_button = qw.QPushButton("Compare")
         self.compare_button.clicked.connect(self.run)
         grid.addWidget(self.compare_button, 1, 6)
@@ -167,6 +173,7 @@ class ContinuousReview(qw.QMainWindow):
 
     def _dirty(self):
         self.result = None
+        self.details.setEnabled(False)
         self.save_button.setEnabled(False)
         self.export_button.setEnabled(False)
         if self.figure.axes:
@@ -213,6 +220,8 @@ class ContinuousReview(qw.QMainWindow):
     def _loaded(self, path, data):
         self._dirty()
         self.inputs = Inputs(data)
+        self.csv_button.setToolTip("")
+        self.xml_button.setToolTip("")
         self.title = path.name or str(path)
         self.source.setToolTip(str(path))
         self.series.clear()
@@ -224,7 +233,7 @@ class ContinuousReview(qw.QMainWindow):
         self.csv_button.setEnabled(True)
         self.table.setVisible(raw)
         self.form.setEnabled(True)
-        for widget in (self.low, self.high, self.band):
+        for widget in (self.low, self.high, self.band, self.rates):
             widget.setVisible(raw)
         self.issues.setVisible(raw and bool(data.errors))
         if raw:
@@ -267,8 +276,8 @@ class ContinuousReview(qw.QMainWindow):
                         item.setTextAlignment(qc.Qt.AlignRight | qc.Qt.AlignVCenter)
                     self.table.setItem(i, column, item)
 
-    def _row(self, row, *_):
-        if row < 0:
+    def _row(self, row, column=None, old_row=-1, old_column=None):
+        if row < 0 or row == old_row:
             return
         self._dirty()
         day = self.rows[row]
@@ -276,11 +285,29 @@ class ContinuousReview(qw.QMainWindow):
         if day.first is None:
             self.status.setText("No local samples for this row. Select a recorded day.")
             return
-        self.channel, self.rate = day.channel, day.rates[0]
+        with qc.QSignalBlocker(self.rates):
+            self.rates.clear()
+            for rate in day.rates:
+                self.rates.addItem(f"{rate:g} Hz", rate)
+            self.rates.setEnabled(len(day.rates) > 1)
+            first = next(r for r in self.inputs.source.runs if r.channel == day.channel
+                         and r.start_ns < day.midnight + DAY and r.stop_ns > day.midnight)
+            self.rates.setCurrentIndex(self.rates.findData(first.rate))
+        self._rate()
+
+    def _rate(self):
+        self._dirty()
+        day = self.rows[self.table.currentRow()]
+        self.channel, self.rate = day.channel, self.rates.currentData()
+        first = next(r for r in self.inputs.source.runs
+                     if r.channel == day.channel and r.rate == self.rate
+                     and r.start_ns < day.midnight + DAY and r.stop_ns > day.midnight)
+        period = round(NS / self.rate)
+        start = first.start_ns + max(0, (day.midnight - first.start_ns + period - 1) // period) * period
         self.form.setTitle(f"{day.channel}   ·   {self.rate:g} Hz   ·   equal windows")
-        self.duration.setValue(max(2, min(60, day.recorded // (2*NS), int(2e6 / self.rate))))
-        self.a.setText(utc(day.first))
-        self.b.setText(utc(day.first + self.duration.value() * NS))
+        self.duration.setValue(max(2, min(60, (first.stop_ns-start) // (2*NS), int(2e6 / self.rate))))
+        self.a.setText(utc(start))
+        self.b.setText(utc(start + self.duration.value() * NS))
         self.low.setValue(min(2, self.rate / 4))
         self.high.setValue(min(20, self.rate / 2))
 
@@ -311,7 +338,7 @@ class ContinuousReview(qw.QMainWindow):
         if isinstance(self.inputs.source, Index):
             row = next((i for i, day in enumerate(self.rows)
                         if day.channel == choice.channel and choice.rate in day.rates
-                        and day.midnight <= choice.a < day.midnight + 86400*NS), None)
+                        and day.midnight <= choice.a < day.midnight + DAY), None)
             if row is None:
                 row = next((i for i, day in enumerate(self.rows)
                             if day.channel == choice.channel and choice.rate in day.rates), None)
@@ -319,6 +346,7 @@ class ContinuousReview(qw.QMainWindow):
                 raise ValueError("Channel or sample rate unavailable")
             self.table.selectRow(row)
             self._row(row)
+            self.rates.setCurrentIndex(self.rates.findData(choice.rate))
         self.a.setText(utc(choice.a))
         self.b.setText(utc(choice.b))
         self.duration.setValue(choice.seconds)
@@ -366,8 +394,35 @@ class ContinuousReview(qw.QMainWindow):
         self.status.setText(message)
         self.result = result
         self.choice = choice
+        self.details.setEnabled(bool(choice.series))
         self.save_button.setEnabled(True)
         self.export_button.setEnabled(True)
+
+    def observation_table(self):
+        table = qw.QTableWidget(0, 6)
+        table.setHorizontalHeaderLabels(["Window", "UTC start", "UTC end", "Value", "Unit", "Method"])
+        table.setEditTriggers(qw.QAbstractItemView.NoEditTriggers)
+        table.setAlternatingRowColors(True)
+        table.setRowCount(sum(len(w.observations) for w in self.result.pair))
+        row = 0
+        for label, window in zip("AB", self.result.pair):
+            for p in window.observations:
+                values = (label, utc(p.start_ns), utc(p.end_ns) if p.end_ns is not None else "Point",
+                          str(p.value) if p.value is not None else "Missing", p.unit, p.method)
+                for column, value in enumerate(values):
+                    table.setItem(row, column, qw.QTableWidgetItem(value))
+                row += 1
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setStretchLastSection(True)
+        return table
+
+    def _details(self):
+        dialog = qw.QDialog(self)
+        dialog.setWindowTitle(f"Observations — {self.choice.series}")
+        dialog.resize(850, 430)
+        qw.QVBoxLayout(dialog).addWidget(self.observation_table())
+        dialog.exec_()
+        dialog.deleteLater()
 
     def _write(self, as_csv):
         pattern = "Measurements (*.csv)" if as_csv else "Comparison (*.json)"

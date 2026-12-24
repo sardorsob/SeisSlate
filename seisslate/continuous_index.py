@@ -144,6 +144,10 @@ def _scan_file(file: BinaryIO, path: Path) -> tuple[list[Run], str]:
     return runs, digest.hexdigest()
 
 
+class WindowConflict(ValueError):
+    """A recording intersects this window on a different rate or time grid."""
+
+
 @dataclass(frozen=True)
 class Index:
     runs: tuple[Run, ...]
@@ -163,9 +167,9 @@ class Index:
             if run.channel != channel or run.stop_ns <= start_ns or stop_ns <= run.start_ns:
                 continue
             if run.rate != rate:
-                raise ValueError("Sample rate changes in this window")
+                raise WindowConflict("Sample rate changes in this window")
             if (run.start_ns - start_ns) % period:
-                raise ValueError("Recording and window are on different sample grids")
+                raise WindowConflict("Recording and window are on different sample grids")
             for left, values in run._decode(start_ns, stop_ns, period):
                 begin = max(0, left)
                 end = min(size, left + len(values))
