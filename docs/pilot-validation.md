@@ -4,6 +4,7 @@ After you [install SeisSlate](../README.md#install-the-desktop-pilot), use this 
 
 - **Two receivers** — [Analyze MiniSEED recordings](#analyze-your-own-miniseed), [review hammer detections](#review-suggested-hammer-picks) or [check the evidence for a pick](#raw-pick-evidence).
 - **Existing picks** — [Import Pyrocko Snuffler markers](#import-existing-marker-text) or [load paired arrivals from CSV](#import-paired-picks-from-a-csv).
+- **Continuous recordings** — [Inspect coverage and compare spectra with field observations](#continuous-review).
 - **One channel** — [Compare event and background RMS](#single-channel-rms-review) and [check the calculation independently](#independent-rms-reference).
 
 Use the synthetic recordings first. Their [manifest](../fixtures/synthetic/expected.json) specifies the arrivals, source hashes and reference fits. Record the SeisSlate commit, Python and dependency versions, operating system, run date, sample count, and the outcome of each check.
@@ -104,6 +105,71 @@ Choose **Apply** before saving or exporting a change you intend to keep.
 
 - **Save review…** makes a JSON session for **Open review…**. It stores receiver assignments, pick times and exact sample references, distances, pairing and inclusion decisions, masks, recorded pick evidence, and the undo and redo history. It records each source path, byte size and SHA-256 for verification. Keep the MiniSEED recordings with the session so SeisSlate can reload the waveform samples.
 - **Export picks CSV…** makes a spreadsheet for the applied revision. Each row records a blow ID, imported and reviewed UTC times in integer nanoseconds, source and sample references where resolved, both distances, the signed lag, fit inclusion and fit results. Results that cannot be calculated are blank. Use **Export evidence CSV…** for reviewer notes, onset bounds and the evidence replay status for each receiver.
+
+## Continuous Review
+
+Use **File → Continuous Review…** to compare two equal-length windows on one channel. To follow a flood or a change in glacier noise, start with a window of interest and a quieter window from the same instrument. The comparison leaves the original files and the current pick review unchanged.
+
+### Inspect the recording folder
+
+**Open folder…** scans subfolders, reads MiniSEED 2 headers and fingerprints the files. It recognizes common MiniSEED extensions, extensionless files and daily SDS names ending in `.D.YYYY.DDD`. Review **Scan issues** before interpreting partial results. Hover over a recorded row to see its files.
+
+Each row covers a UTC calendar day. **Recorded** counts each covered second once. **Overlap** is the portion with multiple records. **Gap** includes time before the first and after the last recording on that day. It can include time outside the deployment. Adjacent files on the same sample grid can span midnight.
+
+Load **StationXML…** to check channel identity, sampling rate, date coverage and response information. **Inventory only** means the local folder has no records for that channel. The station might have recorded elsewhere. **Missing epochs** means the metadata cannot establish when the instrument response applied.
+
+### Compare two windows
+
+Select a row, choose the sample rate if several are available, and set the A and B start times. Use ISO times such as `2021-07-27T23:59:30Z`. Each window includes its start and excludes its end. Choose a whole number of seconds from 2 to 86,400, with at most 2 million samples per window. The index requires whole nanoseconds per sample. Spectra require whole-number rates in Hz.
+
+Click **Compare**. Use the plot toolbar to zoom, pan or return home. Zoom changes only the view. The two spectrograms share one color scale, recalculated for each comparison. White breaks indicate missing spectral support. Zero power uses the lowest color. Dashed lines mark your band. The displayed waveform retains the extrema of short sample groups at large scales.
+
+- **RMS** uses the original samples, including the mean. The [single-channel RMS workflow](#single-channel-rms-review) subtracts the window mean and answers a different question.
+- **Power** uses two-second frames with a one-second step. Each frame has its mean removed and a periodic Hann taper applied. SeisSlate averages one-sided power spectral densities in linear units and sums the positive bin centers inside the band, including both edges, times the 0.5 Hz spacing. The plot uses dB relative to one raw unit squared per Hz. Integrated power has units of raw amplitude squared.
+- **Band power B/A** requires two positive powers, complete sample coverage, a clean scan and a shared response epoch. A gap, overlap, sample-grid conflict or rate change can withhold one measurement while leaving the other visible. The app neither removes instrument response nor estimates physical discharge or ice motion.
+
+**Save…** records settings and source fingerprints in JSON. Reopen the same recording folder or grid and any StationXML and observations, then use **Restore…**. Keep the relative recording names and file contents unchanged. Reopen inputs after editing them on disk. **Export CSV…** writes a summary row per window, including any reason for withholding the ratio. Choose a new filename for each output.
+
+### Add environmental observations
+
+Use **Observations CSV…** to import UTF-8 text with a header. Each row needs an explicit UTC offset, series name, unit and method. This example includes a point observation, an interval total and a missing measurement.
+
+```csv
+utc,series,value,unit,method,end_utc
+2021-07-28T12:00:03Z,Depth,0.58,m,Pressure transducer,
+2021-07-28T12:00:00Z,Rain,0.6,mm,Gauge total,2021-07-28T12:05:00Z
+2021-07-28T12:01:03Z,Depth,,m,Pressure transducer,
+```
+
+Omit `end_utc` for a file of points. An interval uses its recorded start and end. Keep one unit per series and one observation per series and start time. Choose a series, click **Compare** and open **Details…** to inspect the timestamps and methods. Missing values stay missing. The app aligns times as supplied without interpolating values or adjusting clock offsets.
+
+### Repeat the field checks
+
+The checks below use public files that you supply locally. Run the commands from the repository root with the desktop environment active. Use a new output path when generating a CSV.
+
+**Hansbreen.** From [Gajek, Harcourt and Pearce’s 2021 on-ice dataset](https://doi.org/10.5281/zenodo.17093616), place `inventory_hans_2021.xml` and these three members of `mseed.zip` in `data/continuous/hansbreen`. Keep their basenames and append `.mseed` for the reference tool.
+
+- `XX.B11..Z.D.2021.208`
+- `XX.B11..Z.D.2021.209`
+- `XX.B12..Z.D.2021.209`
+
+```sh
+python tools/compare_continuous.py --hansbreen data/continuous/hansbreen
+```
+
+For B11, compare 60 seconds starting at `2021-07-27T23:59:30Z` and `2021-07-28T12:00:00Z` in the 2–20 Hz band. For B12 use midnight and noon on July 28. Each daily file contained 21,600,000 samples at 250 Hz. The provided XML lacked epoch dates, so the app withheld both ratios.
+
+In the macOS offscreen Qt check, all 60,000 selected samples matched ObsPy and the raw data behind Snuffler before its display processing. Across 236 frames, the largest absolute difference from SciPy’s spectral density was below 5.43 × 10⁻²⁰ raw units squared per Hz. This checks the selected samples and calculation. It does not measure analyst speed or validate the instrument calibration.
+
+**Nahal Eshtemoa.** Extract the two text tables from [Dietze and colleagues’ supplement](https://osf.io/fc3xp/) into `data/continuous/eshtemoa`. Run the converter and reference check.
+
+```sh
+python tools/compare_continuous.py --eshtemoa data/continuous/eshtemoa --write-observations observations.csv
+```
+
+Choose **Published grid…** and open `spectrogram_nahal_eshtemoa_2016-02-22.txt`. This tab-separated format has evenly spaced Unix seconds on the first line and a frequency in Hz followed by dB values on each subsequent line. Add `observations.csv`, select **Depth** or **Bedload**, and compare 3,600 seconds from `2016-02-22T05:35:00Z` and `2016-02-22T08:35:00Z`.
+
+All 500 × 2,164 spectral cells and 5,110 observations matched the supplied tables. Each selected hour has 360 spectral timestamps and 60 readings per series. The gauge table lacks time-zone labels. The converter uses the [study’s UTC convention](https://eartharxiv.org/repository/view/764/) and preserves the readings at 46 seconds past the minute. The relative clock offset remains unknown. The supplement supplied a published spectrogram, so this test covers import and time alignment only. Raw waveform and band-power checks remain open for this river.
 
 ## Single-channel RMS review
 
